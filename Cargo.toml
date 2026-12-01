@@ -5,7 +5,7 @@ exclude = ["libs"]
 default-members = ["crates/*", "apps/localmindmap", "xtask"]
 
 [workspace.package]
-version = "1.3.4"
+version = "1.3.5"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
