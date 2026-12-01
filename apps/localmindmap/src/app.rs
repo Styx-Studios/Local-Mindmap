@@ -33,6 +33,16 @@ enum Pending {
     Export(edit::ExportKind),
 }
 
+/// What replaces the open map, held while the unsaved-changes prompt asks about the current one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Replace {
+    New,
+    /// Ask which map to open (the picker comes after the answer).
+    Open,
+    /// A file dropped on the window.
+    Path(PathBuf),
+}
+
 /// The windows of the shell (not of the editor) a test can open.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +70,11 @@ pub struct LocalApp {
     pending: Option<Pending>,
     /// The unsaved-changes guard on window close.
     close: close::Guard,
+    /// New map, Open or a dropped file waiting for the unsaved-changes prompt (it is up while set).
+    replace: Option<Replace>,
+    /// "Save" was picked in that prompt and the save-as picker is asking where: the replacement
+    /// happens once the file is written.
+    replace_after_save: Option<Replace>,
     /// The last failure, shown until dismissed: a map that could not be read must say so.
     pub(crate) error: Option<String>,
     /// The title currently on the window, so it is only sent when it changes.
@@ -99,6 +114,8 @@ impl LocalApp {
             editor: Editor::new(edit::new_document()),
             pending: None,
             close: close::Guard::default(),
+            replace: None,
+            replace_after_save: None,
             error: None,
             window_title: String::new(),
             control: None,
@@ -339,13 +356,71 @@ impl LocalApp {
         self.editor.ui(ui);
     }
 
+    /// New map: a map with unsaved changes asks first.
     fn new_map(&mut self) {
+        self.replace_map(None, Replace::New);
+    }
+
+    /// Open…: a map with unsaved changes asks first, then the picker opens.
+    fn ask_open(&mut self, ctx: &egui::Context) {
+        self.replace_map(Some(ctx), Replace::Open);
+    }
+
+    /// Replaces the open map now when it is clean; with unsaved changes, the prompt asks first
+    /// (`replace_prompt`). `ctx` is only needed to open the picker at once.
+    fn replace_map(&mut self, ctx: Option<&egui::Context>, what: Replace) {
+        match ctx {
+            Some(ctx) if !self.editor.doc.dirty => self.do_replace(ctx, what),
+            None if !self.editor.doc.dirty && what == Replace::New => self.new_blank(),
+            _ => self.replace = Some(what),
+        }
+    }
+
+    fn do_replace(&mut self, ctx: &egui::Context, what: Replace) {
+        match what {
+            Replace::New => self.new_blank(),
+            Replace::Open => self.pick_map_to_open(ctx),
+            Replace::Path(path) => self.open_path(path),
+        }
+    }
+
+    fn new_blank(&mut self) {
         self.editor.replace(edit::new_document());
         self.pending = None;
         self.error = None;
     }
 
-    fn ask_open(&mut self, ctx: &egui::Context) {
+    /// The unsaved-changes prompt for New map, Open or a dropped file: Save (then replace, once
+    /// the file is written), Don't save (replace now) or Cancel (keep the map).
+    fn replace_prompt(&mut self, ui: &mut egui::Ui) {
+        if self.replace.is_none() || self.close.is_confirming() {
+            return;
+        }
+        let Some(choice) = close::prompt(ui) else { return };
+        let Some(what) = self.replace.take() else { return };
+        let ctx = ui.ctx().clone();
+        match choice {
+            close::Choice::Cancel => {}
+            close::Choice::Discard => self.do_replace(&ctx, what),
+            close::Choice::Save => match self.editor.doc.path.clone() {
+                Some(path) => {
+                    if self.save_to(&path) {
+                        self.do_replace(&ctx, what);
+                    }
+                }
+                None => {
+                    self.replace_after_save = Some(what);
+                    self.ask_save_as(&ctx);
+                    if self.pending != Some(Pending::SaveAs) {
+                        // The picker could not start: no save, so no replacement either.
+                        self.replace_after_save = None;
+                    }
+                }
+            },
+        }
+    }
+
+    fn pick_map_to_open(&mut self, ctx: &egui::Context) {
         self.pending = Some(Pending::Open);
         if !self.pickers.ask_file(ctx, tl!("Open a mind map."), Some((tl!("Mind map"), MAP_EXTENSIONS))) {
             log::debug!("a file picker is already open");
@@ -508,7 +583,7 @@ impl LocalApp {
     fn take_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if let Some(path) = dropped.into_iter().next() {
-            self.open_path(path);
+            self.replace_map(Some(ctx), Replace::Path(path));
         }
     }
 
@@ -675,6 +750,12 @@ impl eframe::App for LocalApp {
                         if self.close.saved(ok) {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
+                        // A replacement that waited for this save goes ahead only if it wrote.
+                        if let Some(what) = self.replace_after_save.take()
+                            && ok
+                        {
+                            self.do_replace(ctx, what);
+                        }
                     }
                     Some(Pending::Export(kind)) => self.export_to(&path, kind),
                     _ => self.open_path(path),
@@ -688,6 +769,7 @@ impl eframe::App for LocalApp {
             && cancelled == Pending::SaveAs
         {
             self.close.picker_cancelled();
+            self.replace_after_save = None;
         }
 
         self.shortcuts(ctx);
@@ -720,6 +802,8 @@ impl LocalApp {
             editor,
             pending: None,
             close: close::Guard::default(),
+            replace: None,
+            replace_after_save: None,
             error: None,
             window_title: String::new(),
             control: None,
@@ -754,6 +838,11 @@ impl LocalApp {
     #[cfg(test)]
     pub(crate) fn palette_open(&self) -> bool {
         self.palette.is_open()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_confirming(&self) -> bool {
+        self.replace.is_some()
     }
 
     #[cfg(test)]
@@ -802,6 +891,15 @@ impl LocalApp {
     }
 
     #[cfg(test)]
+    /// The keyboard shortcuts and dropped files of the window, which `logic` handles (it needs
+    /// an `eframe::Frame`, which the headless tests do not have).
+    #[cfg(test)]
+    pub(crate) fn window_input_for_test(&mut self, ctx: &egui::Context) {
+        self.shortcuts(ctx);
+        self.take_dropped_files(ctx);
+    }
+
+    #[cfg(test)]
     pub(crate) fn draw_for_test(&mut self, ui: &mut egui::Ui) {
         self.draw(ui);
     }
@@ -827,8 +925,12 @@ impl LocalApp {
         // prompt are drawn after the map (below): while one is open, the map must not take a key
         // (they open with nothing focused, which the map cannot see), so the map is told before
         // it is drawn.
-        self.editor.keys_suspended =
-            self.palette.is_open() || self.settings_open || self.about_open || self.close.is_confirming() || self.updater.prompt_open();
+        self.editor.keys_suspended = self.palette.is_open()
+            || self.settings_open
+            || self.about_open
+            || self.close.is_confirming()
+            || self.replace.is_some()
+            || self.updater.prompt_open();
         egui::CentralPanel::default_margins().show(ui, |ui| self.page(ui));
 
         if self.about_open {
@@ -852,6 +954,7 @@ impl LocalApp {
 
         // The unsaved-changes modal is the last thing drawn, so it sits above everything.
         self.close_prompt(ui);
+        self.replace_prompt(ui);
     }
 }
 
