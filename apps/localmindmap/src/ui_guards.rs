@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use craft_icons::ThemeMode;
-use egui::accesskit::Role;
+use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -32,7 +32,7 @@ fn document() -> Document {
 }
 
 fn prefs(language: &str, mode: ThemeMode) -> Prefs {
-    Prefs { language: language.to_string(), theme: mode.id().to_string() }
+    Prefs { language: language.to_string(), theme: mode.id().to_string(), check_updates_at_startup: true }
 }
 
 fn app(frame: craft_window::Frame, language: &str, mode: ThemeMode) -> LocalApp {
@@ -335,6 +335,33 @@ fn esc_closes_the_dropdown_first_and_settings_second() {
 
     key(&mut harness, egui::Key::Escape, egui::Modifiers::NONE);
     assert!(!harness.state().settings_or_about_open(), "the next Esc closes Settings");
+}
+
+/// Settings opens with the startup update check on; unchecking it turns the preference off (the
+/// manual "Check for Updates…" in About stays).
+#[test]
+fn unchecking_the_startup_update_check_turns_it_off() {
+    let mut harness = harness(app(craft_window::Frame::Desktop, "en", ThemeMode::Light), MEDIUM);
+    harness.run_steps(3);
+    harness.state_mut().show_for_test(Shell::Settings);
+    harness.run_steps(3);
+    let checkbox = harness.get_by_role(Role::CheckBox);
+    assert_eq!(checkbox.accesskit_node().data().toggled(), Some(Toggled::True), "on by default");
+    assert_eq!(checkbox.accesskit_node().label().as_deref(), Some("Check for updates at startup"), "the checkbox is named by its label");
+    checkbox.click_accesskit();
+    harness.run_steps(2);
+    assert_eq!(harness.get_by_role(Role::CheckBox).accesskit_node().data().toggled(), Some(Toggled::False));
+    assert!(!harness.state().check_updates_at_startup(), "the preference follows the checkbox");
+}
+
+/// The check at startup follows the Settings choice: on with the default preferences, off with the
+/// choice turned off. (Checked in isolation: running it for real starts a network request.)
+#[test]
+fn the_startup_update_check_follows_the_preference() {
+    let mut prefs = Prefs::default();
+    assert!(crate::app::wants_the_startup_update_check(&prefs), "on by default");
+    prefs.check_updates_at_startup = false;
+    assert!(!crate::app::wants_the_startup_update_check(&prefs), "it would run with the choice off");
 }
 
 /// With the keyboard on a button of the menu bar, Tab moves the focus and does not also create a

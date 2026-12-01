@@ -21,7 +21,12 @@ fn app() -> LocalApp {
     map.add_child(&long, "qSOFA", None);
     map.add_child(&root, "Antibioticoterapia empírica de amplo espectro iniciada na primeira hora após o reconhecimento", None);
     let doc = Document { map, path: None, dirty: false };
-    LocalApp::for_test(craft_window::Frame::Desktop, Prefs { language: "en".into(), theme: ThemeMode::Light.id().to_string() }, doc, ThemeMode::Light)
+    LocalApp::for_test(
+        craft_window::Frame::Desktop,
+        Prefs { language: "en".into(), theme: ThemeMode::Light.id().to_string(), check_updates_at_startup: true },
+        doc,
+        ThemeMode::Light,
+    )
 }
 
 fn harness() -> Harness<'static, LocalApp> {
