@@ -130,7 +130,7 @@ if has appimage; then
     TOOL="$CARGO_TARGET_DIR/appimagetool-$APPIMAGETOOL_VERSION-$ARCH.AppImage"
     if [[ ! -x "$TOOL" ]]; then
       download="$TOOL.download"
-      curl --proto '=https' -fsSL -o "$download" \
+      curl --retry 3 --retry-all-errors --proto '=https' -fsSL -o "$download" \
         "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-$ARCH.AppImage"
       printf '%s  %s\n' "$APPIMAGETOOL_SHA256" "$download" | sha256sum -c -
       chmod 755 "$download"
@@ -145,7 +145,7 @@ if has appimage; then
   RUNTIME="$CARGO_TARGET_DIR/appimage-runtime-$RUNTIME_VERSION-$ARCH"
   if [[ ! -f "$RUNTIME" ]]; then
     download="$RUNTIME.download"
-    curl --proto '=https' -fsSL -o "$download" \
+    curl --retry 3 --retry-all-errors --proto '=https' -fsSL -o "$download" \
       "https://github.com/AppImage/type2-runtime/releases/download/$RUNTIME_VERSION/runtime-$ARCH"
     printf '%s  %s\n' "$RUNTIME_SHA256" "$download" | sha256sum -c -
     mv "$download" "$RUNTIME"
