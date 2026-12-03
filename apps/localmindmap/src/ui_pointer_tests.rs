@@ -159,9 +159,11 @@ fn backspace_with_send_focused() {
     h.run_steps(2);
     h.event(egui::Event::Text("uma pergunta".into()));
     h.run_steps(2);
-    key(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
+    // The suite's panel lays its footer out from the bottom up (so the composer always fits): Send
+    // comes before the composer in the focus order, one Shift+Tab away.
+    key(&mut h, egui::Key::Tab, egui::Modifiers::SHIFT);
     let focused = h.root().query_by(|n| n.is_focused()).and_then(|n| n.accesskit_node().label());
-    assert_eq!(focused.as_deref(), Some("Send"), "Tab out of the composer puts the keyboard on Send");
+    assert_eq!(focused.as_deref(), Some("Send"), "Shift+Tab out of the composer puts the keyboard on Send");
 
     key(&mut h, egui::Key::Backspace, egui::Modifiers::NONE);
     let value = h.get_by_role(Role::MultilineTextInput).value();
