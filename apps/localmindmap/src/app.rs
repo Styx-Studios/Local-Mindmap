@@ -60,10 +60,14 @@ pub struct LocalApp {
     /// gets its header bar with the desktop's button layout.
     frame: craft_window::Frame,
     about_open: bool,
-    /// The Settings window (language and theme), opened by the gear and Edit > Settings….
+    /// The Settings window (language, theme and the startup update check), opened by the gear and
+    /// Edit > Settings….
     settings_open: bool,
     /// The command palette (Ctrl+K, or the search icon of the top bar).
     palette: craft_palette::Palette,
+    /// Whether the settings are written to disk (off in the headless tests: they must not touch the
+    /// user's file).
+    persist: bool,
     /// The settings the app remembers between runs (the interface language).
     prefs: Prefs,
     pub(crate) editor: Editor,
@@ -110,6 +114,7 @@ impl LocalApp {
             about_open: false,
             settings_open: false,
             palette: craft_palette::Palette::default(),
+            persist: true,
             prefs,
             editor: Editor::new(edit::new_document()),
             pending: None,
@@ -142,7 +147,15 @@ impl LocalApp {
         self.editor.set_theme(theme);
         theme.apply(ctx);
         self.prefs.theme = mode.id().to_string();
-        self.prefs.save();
+        self.remember();
+    }
+
+    /// Writes the preferences the way the Settings window always has (`Prefs::save`). The headless
+    /// tests build the app with `persist` off, so a click there never touches the machine's file.
+    fn remember(&self) {
+        if self.persist {
+            self.prefs.save();
+        }
     }
 
     /// The suite's controls at the right of the top bar: the command palette, the theme (Automatic/Light/Dark) and the
@@ -597,7 +610,7 @@ impl LocalApp {
                     if ui.selectable_label(code == current, name).clicked() && code != current {
                         self.prefs.language = code.to_string();
                         i18n::set_lang(i18n::resolve(&self.prefs.language));
-                        self.prefs.save();
+                        self.remember();
                     }
                 }
             });
@@ -606,6 +619,15 @@ impl LocalApp {
                 ui.label(tl!("(following the system)"));
             }
         });
+    }
+
+    /// The startup update check row of Settings: the label, then the checkbox (two grid cells). Off,
+    /// the check at start does not run; "Check for Updates…" in About still does.
+    fn startup_update_check(&mut self, ui: &mut egui::Ui) {
+        let label = ui.label(tl!("Check for updates at startup"));
+        if ui.checkbox(&mut self.prefs.check_updates_at_startup, "").labelled_by(label.id).changed() {
+            self.remember();
+        }
     }
 
     /// The app-drawn title bar, when the desktop leaves the frame to the app (GNOME on Wayland;
@@ -687,8 +709,8 @@ impl LocalApp {
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
     }
 
-    /// Settings: the interface language and the theme (the suite keeps both here; the gear and Edit > Settings…
-    /// open it).
+    /// Settings: the interface language, the theme and whether the update check runs at startup (the
+    /// gear and Edit > Settings… open it).
     fn settings(&mut self, ui: &mut egui::Ui) {
         let mut open = self.settings_open;
         let popup_was_open = egui::Popup::is_any_open(ui.ctx());
@@ -709,6 +731,8 @@ impl LocalApp {
                         }
                     });
                     ui.end_row();
+                    self.startup_update_check(ui);
+                    ui.end_row();
                 });
             });
         if mode != self.editor.mode {
@@ -721,10 +745,20 @@ impl LocalApp {
     }
 }
 
+/// Whether the update check at startup runs: the Settings choice, on by default.
+pub(crate) fn wants_the_startup_update_check(prefs: &Prefs) -> bool {
+    prefs.check_updates_at_startup
+}
+
 impl eframe::App for LocalApp {
     /// Work that is not drawing: the update check, the pickers' answers and the window commands.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.updater.check_at_start(ctx);
+        // The check at startup, only when the person did not turn it off in Settings (the manual
+        // "Check for Updates…" stays). The decision is a function of its own because running it for
+        // real starts a network request, which a test does not do.
+        if wants_the_startup_update_check(&self.prefs) {
+            self.updater.check_at_start(ctx);
+        }
         self.updater.tick(ctx);
 
         // "System" follows the OS while the app runs.
@@ -798,6 +832,7 @@ impl LocalApp {
             about_open: false,
             settings_open: false,
             palette: craft_palette::Palette::default(),
+            persist: false,
             prefs,
             editor,
             pending: None,
@@ -833,6 +868,11 @@ impl LocalApp {
     #[cfg(test)]
     pub(crate) fn theme(&self) -> crate::theme::Theme {
         self.editor.theme
+    }
+
+    #[cfg(test)]
+    pub(crate) fn check_updates_at_startup(&self) -> bool {
+        self.prefs.check_updates_at_startup
     }
 
     #[cfg(test)]

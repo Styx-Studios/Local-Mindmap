@@ -1,7 +1,8 @@
 //! The app's own settings, kept in a small JSON file next to the rest of the user's data.
 //!
-//! Only what the app itself needs: the interface language and the theme. The maps live in the files
-//! the user opens, never here, and nothing about them is cached in this file.
+//! Only what the app itself needs: the interface language, the theme and whether the update check
+//! runs at startup. The maps live in the files the user opens, never here, and nothing about them
+//! is cached in this file.
 
 use std::path::PathBuf;
 
@@ -22,6 +23,10 @@ pub struct Prefs {
     /// The `theme` setting: `system` (follow the OS, the default), `light` or `dark` (`craft_icons::ThemeMode`).
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Check for a new release when the app opens, on by default: the updater's prompt opens when
+    /// there is one. Off, that check does not run; "Check for Updates…" in About still does.
+    #[serde(default = "default_check_updates")]
+    pub check_updates_at_startup: bool,
 }
 
 fn auto_language() -> String {
@@ -32,9 +37,14 @@ fn default_theme() -> String {
     craft_icons::ThemeMode::System.id().to_string()
 }
 
+/// What a settings file from before this choice says: on.
+fn default_check_updates() -> bool {
+    true
+}
+
 impl Default for Prefs {
     fn default() -> Self {
-        Self { language: auto_language(), theme: default_theme() }
+        Self { language: auto_language(), theme: default_theme(), check_updates_at_startup: default_check_updates() }
     }
 }
 
@@ -113,11 +123,28 @@ mod tests {
 
     #[test]
     fn the_language_and_the_theme_survive_a_round_trip() {
-        let prefs = Prefs { language: "pt-br".into(), theme: "dark".into() };
+        let prefs = Prefs { language: "pt-br".into(), theme: "dark".into(), check_updates_at_startup: true };
         let text = serde_json::to_string(&prefs).expect("serialize");
         let back: Prefs = serde_json::from_str(&text).expect("parse");
         assert_eq!(back.language, "pt-br");
         assert_eq!(crate::theme::mode_from_pref(&back.theme), craft_icons::ThemeMode::Dark);
+    }
+
+    /// A settings file from before the choice (no such field) opens checking.
+    #[test]
+    fn a_file_without_the_update_check_opens_checking() {
+        let prefs: Prefs = serde_json::from_str(r#"{"language":"es","theme":"dark"}"#).expect("parse");
+        assert!(prefs.check_updates_at_startup);
+    }
+
+    #[test]
+    fn the_update_check_choice_survives_a_round_trip() {
+        let mut prefs = Prefs::default();
+        assert!(prefs.check_updates_at_startup, "on by default");
+        prefs.check_updates_at_startup = false;
+        let text = serde_json::to_string(&prefs).expect("serialize");
+        let back: Prefs = serde_json::from_str(&text).expect("parse");
+        assert!(!back.check_updates_at_startup);
     }
 
     #[test]

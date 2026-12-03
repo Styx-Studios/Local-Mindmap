@@ -17,7 +17,12 @@ const FIXTURE: &str = include_str!("../../../crates/io/tests/fixtures/sepse.tmin
 fn app(path: Option<PathBuf>, dirty: bool) -> LocalApp {
     let map = localmindmap_io::parse(FIXTURE).expect("the fixture opens");
     let doc = Document { map, path, dirty };
-    LocalApp::for_test(craft_window::Frame::Desktop, Prefs { language: "en".into(), theme: ThemeMode::Light.id().to_string() }, doc, ThemeMode::Light)
+    LocalApp::for_test(
+        craft_window::Frame::Desktop,
+        Prefs { language: "en".into(), theme: ThemeMode::Light.id().to_string(), check_updates_at_startup: true },
+        doc,
+        ThemeMode::Light,
+    )
 }
 
 fn harness(app: LocalApp) -> Harness<'static, LocalApp> {
