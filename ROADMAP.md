@@ -1,0 +1,26 @@
+# Local Mindmap roadmap
+
+What is missing or weak, and what is planned. The README says what the app does; the release notes say what
+changed in each version.
+
+## Known gaps and deliberate limits
+
+- **Re-parenting by dragging is not there.** A Ctrl+drag shipped in 1.0.0 and was removed in 1.1.0: it passed
+  the UI tests but was not reliable in real use. "Move to…" (new parent, plus the direction when the parent is
+  the root) and the `+` buttons around the root cover the same flow.
+- **Only two theme palettes.** The extra named palettes of the Electron app were dropped; a preference saved
+  with one of them opens in the closer of Light and Dark. Colours saved on the cards are untouched.
+- **AI is remote only.** No local model ships: the suite is Rust and llama.cpp is C/C++. A local
+  OpenAI-compatible server (llama.cpp, Ollama) works through a Custom connection.
+- **No native Anthropic preset.** The connection presets are Google Gemini, OpenAI, Groq, OpenRouter and
+  OpenCode Zen and Go, plus Custom for any OpenAI-compatible URL.
+- **No hand-off to a running window.** The app has no single-instance mechanism: opening a map from the file
+  manager is a new launch, not a message to a window already open.
+- **A very large map** is refused as a single PNG export (the image is capped at 64 million pixels).
+- **The update check** runs at every start with no setting to turn it off.
+
+## Planned
+
+- A reliable drag gesture for re-parenting, keeping "Move to…" as the default.
+- Reusing the running window when a second map is opened.
+- A setting to turn off the update check at start.
