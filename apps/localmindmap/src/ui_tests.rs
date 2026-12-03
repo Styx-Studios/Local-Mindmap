@@ -702,6 +702,44 @@ fn the_chat_answers_and_inserts_a_node() {
     shot(&mut harness, "ai-chat");
 }
 
+/// An outline answer becomes a real branch under the selected card, sections and all, and one Undo
+/// takes the whole branch back.
+#[test]
+fn the_chat_outline_becomes_a_branch_and_one_undo_removes_it() {
+    let mut harness = harness_with(ai_editor(Ok("# Plano\n## Fase 1\n- Tarefa A\n  - Detalhe\n## Fase 2\n- Tarefa B")));
+    harness.run_steps(3);
+    click_card(&mut harness, "h3m0d1n4");
+    harness.get_by_label("AI").click();
+    harness.run_steps(2);
+    harness.get_by_label("Chat").click();
+    harness.run_steps(2);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().ai_ask(&ctx, "um plano em tópicos");
+    wait_for(&mut harness, |editor| !editor.ai.busy());
+    harness.run_steps(2);
+    let before = harness.state().doc.map.nodes.len();
+
+    harness.get_by_label("As a branch").click();
+    harness.run_steps(2);
+    let map = &harness.state().doc.map;
+    assert_eq!(map.nodes.len(), before + 6, "one card per line of the outline");
+    let id_of = |text: &str| map.nodes.iter().find(|node| node.text == text).map(|node| node.id.clone()).unwrap_or_default();
+    let parent_of = |text: &str| map.nodes.iter().find(|node| node.text == text).and_then(|node| node.parent_id.clone()).unwrap_or_default();
+    assert_eq!(parent_of("Plano"), "h3m0d1n4", "the branch hangs from the selected card");
+    assert_eq!(parent_of("Fase 1"), id_of("Plano"));
+    assert_eq!(parent_of("Tarefa A"), id_of("Fase 1"), "an item under a section is its child");
+    assert_eq!(parent_of("Detalhe"), id_of("Tarefa A"));
+    assert_eq!(parent_of("Tarefa B"), id_of("Fase 2"));
+
+    harness.get_by_label("Edit").click();
+    harness.run_steps(2);
+    harness.get_by_label("Undo").click();
+    harness.run_steps(2);
+    let map = &harness.state().doc.map;
+    assert_eq!(map.nodes.len(), before, "one undo takes the whole branch back");
+    assert!(!map.nodes.iter().any(|node| node.text == "Plano"));
+}
+
 /// The chat is not blind anymore: the request carries the map's outline, with the chip's label.
 #[test]
 fn the_chat_sends_the_map_as_context() {
@@ -1017,9 +1055,13 @@ fn tab_in_the_chat_composer_does_not_create_a_card() {
             Some("uma pergunta"),
             "{tab} typed a tab into the question"
         );
-        // Where the focus went: to the panel's buttons (none is a text field).
+        // Where the focus went: to a control of the panel (its buttons or its resize handle, in the
+        // order the suite's panel lays them out), never a text field.
         let focused = harness.root().query_by(|n| n.is_focused()).map(|n| n.accesskit_node().role());
-        assert_eq!(focused, Some(egui::accesskit::Role::Button), "{tab} moved the focus to a button of the panel");
+        assert!(
+            matches!(focused, Some(egui::accesskit::Role::Button | egui::accesskit::Role::Splitter)),
+            "{tab} moved the focus to a control of the panel, not {focused:?}"
+        );
 
         // The keyboard is on a button of the panel now, so it is still not the map's: Backspace
         // here changes nothing. A click on a card is what hands the keyboard back (the next test).
@@ -1056,10 +1098,12 @@ fn keys_on_the_chat_panel_buttons_do_not_reach_the_map() {
     let mut harness = harness();
     chat_with_a_typed_question(&mut harness);
     let before = harness.state().doc.map.nodes.len();
-    // Tab out of the composer: the focus lands on the panel's "Send" button.
+    // Tab out of the composer: the focus lands on a control of the panel. The suite's panel lays its
+    // footer out from the bottom up (so the composer always fits), so the next control after the
+    // composer is the panel's resize handle; Send is before it.
     key(&mut harness, egui::Key::Tab, egui::Modifiers::NONE);
     let focused = harness.root().query_by(|n| n.is_focused()).and_then(|n| n.accesskit_node().label());
-    assert_eq!(focused.as_deref(), Some("Send"), "the focus is on a button of the panel");
+    assert!(matches!(focused.as_deref(), Some("Send" | "Resize panel")), "the focus is on a control of the panel, not {focused:?}");
     assert!(!harness.ctx.text_edit_focused());
 
     for (name, pressed, modifiers) in [

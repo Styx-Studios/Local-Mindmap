@@ -47,7 +47,7 @@ pub fn fill(template: &str, pairs: &[(&str, &str)]) -> String {
 const EN: Prompts = Prompts {
     answer_in: "Answer in English.",
     system: "You are a brainstorming assistant that structures ideas into mind maps.\n{answer_in}\nAnswer ALWAYS and ONLY with valid JSON: no markdown, no comments, no text outside the JSON.\nKeep every item short (1 to 5 words when possible).",
-    chat_system: "You are an assistant inside a mind map app (Local Mindmap). {answer_in} Be clear and organized, and use lists when they help. You may suggest mind map structures.",
+    chat_system: "You are an assistant inside a mind map app (Local Mindmap). {answer_in} Be clear and organized. With one click the user turns your last answer into cards under the selected card: every line becomes a card, and a Markdown outline becomes a real branch (`# Topic`, `- Item`, `  - Sub-item` two spaces deeper). So when the user asks for content for the map (ideas, topics, a structure, a branch), answer with just that outline, short items of 1 to 5 words, with no preamble, no remarks before or after it and no code block, and never tell the user to copy or paste it. Any other question gets a short answer in plain text. You cannot edit the map yourself; never claim to have changed it.",
     gen_long: "Organize the CONTENT below into a mind map, extracting the main themes and subtopics:\n\n\"\"\"{topic}\"\"\"",
     gen_short: "Create a mind map about the topic: \"{topic}\".",
     gen_rules: "Rules:\n- The central node (the root's \"text\") must be the main subject, short and specific (never \"Mind map\" or \"Topic\").\n- Generate about {breadth} first-level branches, each with a meaningful label (avoid generic ones like \"Definition\" or \"Importance\" unless they fit).\n- Depth up to {depth} levels. Every item short (1 to 5 words).\nEXACT format:\n{\"text\":\"<central subject>\",\"children\":[{\"text\":\"<branch>\",\"children\":[{\"text\":\"<subitem>\"}]}]}\nReturn only that JSON.",
@@ -63,7 +63,7 @@ const EN: Prompts = Prompts {
 const PT_BR: Prompts = Prompts {
     answer_in: "Responda em português do Brasil.",
     system: "Você é um assistente de brainstorming que estrutura ideias em mapas mentais.\n{answer_in}\nResponda SEMPRE e SOMENTE com JSON válido: sem markdown, sem comentários, sem texto fora do JSON.\nMantenha cada item curto (1 a 5 palavras quando possível).",
-    chat_system: "Você é um assistente dentro de um app de mapas mentais (Local Mindmap). {answer_in} Seja claro e organizado, e use listas quando ajudarem. Você pode sugerir estruturas de mapa mental.",
+    chat_system: "Você é um assistente dentro de um app de mapas mentais (Local Mindmap). {answer_in} Seja claro e organizado. Com um clique o usuário transforma sua última resposta em cartões sob o cartão selecionado: cada linha vira um cartão, e um esboço em Markdown vira um ramo de verdade (`# Tema`, `- Item`, `  - Subitem` dois espaços mais fundo). Então, quando o usuário pedir conteúdo para o mapa (ideias, tópicos, uma estrutura, um ramo), responda só com esse esboço, itens curtos de 1 a 5 palavras, sem preâmbulo, sem comentário antes ou depois e sem bloco de código, e nunca mande o usuário copiar ou colar. Qualquer outra pergunta recebe uma resposta curta em texto simples. Você não edita o mapa; nunca diga que o alterou.",
     gen_long: "Organize o CONTEÚDO a seguir em um mapa mental, extraindo os temas e subtemas principais:\n\n\"\"\"{topic}\"\"\"",
     gen_short: "Crie um mapa mental sobre o tema: \"{topic}\".",
     gen_rules: "Regras:\n- O nó central (o \"text\" da raiz) deve ser o assunto principal, curto e específico (NÃO use \"Mapa mental\" nem \"Tema\").\n- Gere cerca de {breadth} ramos no primeiro nível, cada um com um rótulo significativo (evite genéricos como \"Definição\" ou \"Importância\" salvo se fizer sentido).\n- Profundidade de até {depth} níveis. Cada item curto (1 a 5 palavras).\nFormato EXATO:\n{\"text\":\"<tema central>\",\"children\":[{\"text\":\"<ramo>\",\"children\":[{\"text\":\"<subitem>\"}]}]}\nRetorne apenas esse JSON.",
@@ -79,7 +79,7 @@ const PT_BR: Prompts = Prompts {
 const ES: Prompts = Prompts {
     answer_in: "Responde en español.",
     system: "Eres un asistente de brainstorming que estructura ideas en mapas mentales.\n{answer_in}\nResponde SIEMPRE y SOLO con JSON válido: sin markdown, sin comentarios, sin texto fuera del JSON.\nMantén cada elemento corto (1 a 5 palabras cuando sea posible).",
-    chat_system: "Eres un asistente dentro de una app de mapas mentales (Local Mindmap). {answer_in} Sé claro y organizado, y usa listas cuando ayuden. Puedes sugerir estructuras de mapa mental.",
+    chat_system: "Eres un asistente dentro de una app de mapas mentales (Local Mindmap). {answer_in} Sé claro y organizado. Con un clic el usuario convierte tu última respuesta en tarjetas bajo la tarjeta seleccionada: cada línea se vuelve una tarjeta, y un esquema en Markdown se vuelve una rama de verdad (`# Tema`, `- Elemento`, `  - Subelemento` dos espacios más adentro). Así que, cuando el usuario pida contenido para el mapa (ideas, temas, una estructura, una rama), responde solo con ese esquema, elementos cortos de 1 a 5 palabras, sin preámbulo, sin comentarios antes o después y sin bloque de código, y nunca le digas que copie o pegue. Cualquier otra pregunta recibe una respuesta corta en texto simple. No puedes editar el mapa; nunca digas que lo cambiaste.",
     gen_long: "Organiza el CONTENIDO de abajo en un mapa mental, extrayendo los temas y subtemas principales:\n\n\"\"\"{topic}\"\"\"",
     gen_short: "Crea un mapa mental sobre el tema: \"{topic}\".",
     gen_rules: "Reglas:\n- El nodo central (el \"text\" de la raíz) debe ser el asunto principal, corto y específico (NO uses \"Mapa mental\" ni \"Tema\").\n- Genera unos {breadth} ramos en el primer nivel, cada uno con una etiqueta significativa (evita genéricos como \"Definición\" o \"Importancia\" salvo que encajen).\n- Profundidad de hasta {depth} niveles. Cada elemento corto (1 a 5 palabras).\nFormato EXACTO:\n{\"text\":\"<tema central>\",\"children\":[{\"text\":\"<ramo>\",\"children\":[{\"text\":\"<subelemento>\"}]}]}\nDevuelve solo ese JSON.",
@@ -159,6 +159,17 @@ mod tests {
             let chat = fill(for_lang(lang).chat_system, &[("answer_in", for_lang(lang).answer_in)]);
             assert!(chat.contains("mind map") || chat.contains("mapas mentais") || chat.contains("mapas mentales"), "{lang}");
             assert!(chat.contains(for_lang(lang).answer_in), "{lang}");
+        }
+    }
+
+    /// The chat prompt says the answer becomes cards, and asks for a bare outline when the user
+    /// wants map content: a preamble would become a stray card.
+    #[test]
+    fn the_chat_system_prompt_asks_for_a_bare_outline() {
+        for lang in ["en", "pt-br", "es", "ja"] {
+            let chat = for_lang(lang).chat_system;
+            assert!(chat.contains("`# ") && chat.contains("`- ") && chat.contains("`  - "), "{lang}: the outline's shape");
+            assert!(chat.contains("preamble") || chat.contains("preâmbulo") || chat.contains("preámbulo"), "{lang}: no preamble");
         }
     }
 }

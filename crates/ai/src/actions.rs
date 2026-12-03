@@ -163,6 +163,9 @@ pub fn parse_outline(text: &str, parent: &str) -> Vec<MindNode> {
     let mut out: Vec<MindNode> = Vec::new();
     // (id, depth) of the item that can be a parent.
     let mut stack: Vec<(String, usize)> = Vec::new();
+    // The depth of a bullet with no indentation: one under the last heading, so the items under a
+    // `## Section` are its children and not its siblings.
+    let mut base = 1;
     for raw in text.lines() {
         if raw.trim().is_empty() {
             continue;
@@ -181,7 +184,13 @@ pub fn parse_outline(text: &str, parent: &str) -> Vec<MindNode> {
         if content.is_empty() {
             continue;
         }
-        let depth = heading_depth.unwrap_or(leading / 2 + 1);
+        let depth = match heading_depth {
+            Some(depth) => {
+                base = depth + 1;
+                depth
+            }
+            None => base + leading / 2,
+        };
         while stack.last().is_some_and(|(_, d)| *d >= depth) {
             stack.pop();
         }
@@ -447,6 +456,22 @@ mod tests {
         assert_eq!(nodes[1].parent_id.as_deref(), Some(nodes[0].id.as_str()));
         assert_eq!(nodes[2].parent_id.as_deref(), Some(nodes[1].id.as_str()));
         assert_eq!(nodes[4].parent_id.as_deref(), Some(nodes[0].id.as_str()));
+    }
+
+    #[test]
+    fn the_items_under_a_section_heading_are_its_children() {
+        let nodes = parse_outline("# Plan\n## Phase 1\n- Task A\n  - Detail\n## Phase 2\n- Task B\n# Notes\n- Loose", "pai");
+        let texts: Vec<&str> = nodes.iter().map(|n| n.text.as_str()).collect();
+        assert_eq!(texts, ["Plan", "Phase 1", "Task A", "Detail", "Phase 2", "Task B", "Notes", "Loose"]);
+        let parent = |i: usize| nodes[i].parent_id.clone().unwrap_or_default();
+        assert_eq!(parent(0), "pai");
+        assert_eq!(parent(1), nodes[0].id, "Phase 1 under Plan");
+        assert_eq!(parent(2), nodes[1].id, "Task A under Phase 1, not beside it");
+        assert_eq!(parent(3), nodes[2].id);
+        assert_eq!(parent(4), nodes[0].id, "Phase 2 back under Plan");
+        assert_eq!(parent(5), nodes[4].id);
+        assert_eq!(parent(6), "pai", "a new top heading starts again at the selected card");
+        assert_eq!(parent(7), nodes[6].id);
     }
 
     #[test]
