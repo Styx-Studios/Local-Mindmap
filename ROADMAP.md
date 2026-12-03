@@ -17,7 +17,6 @@ changed in each version.
 - **No hand-off to a running window.** The app has no single-instance mechanism: opening a map from the file
   manager is a new launch, not a message to a window already open.
 - **A very large map** is refused as a single PNG export (the image is capped at 64 million pixels).
-- **The update check** runs at every start with no setting to turn it off.
 
 ## Planned
 
