@@ -23,4 +23,3 @@ changed in each version.
 
 - A reliable drag gesture for re-parenting, keeping "Move to…" as the default.
 - Reusing the running window when a second map is opened.
-- A setting to turn off the update check at start.
