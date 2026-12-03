@@ -75,14 +75,9 @@ Windows (x64): `.msi` installer or portable `.zip`. Linux (x86_64): `.AppImage`,
 `.pkg.tar.zst` or `.tar.gz`. All in
 [Releases](https://github.com/Styx-Studios/Local-Mindmap/releases/latest). macOS is not published.
 
-Release files are signed with [minisign](https://jedisct1.github.io/minisign/), the same key as every Local
-app, but the release workflow publishes without signatures if the signing key is unavailable or does not
-match [`packaging/minisign.pub`](packaging/minisign.pub); check that the `.minisig` file is in the release.
-Each release also has a `SHA256SUMS.txt`.
-
-```sh
-minisign -Vm <file> -P RWTqN+hTTCFbDCGCA1cEJRLp2FSluxIUiJfqdoAYwkwNNVH5MTYH8qSN
-```
+Each release has a `SHA256SUMS.txt` with the SHA-256 of every file. To check a download, compare
+its hash with the file's line there (`sha256sum <file>` on Linux, `Get-FileHash <file>` in
+PowerShell). The in-app updater makes the same check and refuses a file that doesn't match.
 
 ## Where it comes from
 

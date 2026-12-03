@@ -57,7 +57,7 @@ Estrutura e regras vêm do padrão craft (`docs/planos/padrao-craft.md` no dev-n
 - `assets/` — `app-icon/` (dois mestres: normal e small), `craft-fonts/` vendored,
   `ATTRIBUTION.md`
 - `i18n/locales/` — catálogos TSV `context⇥fonte EN⇥tradução`, embutidos pelo `build.rs`
-- `packaging/` — Windows (WiX/MSI), Linux (AppImage/deb/rpm/tar), Arch (PKGBUILD), minisign
+- `packaging/` — Windows (WiX/MSI), Linux (AppImage/deb/rpm/tar), Arch (PKGBUILD)
 - `xtask/` — `ci`, `fmt`, `assets`, `layers`, `version`, `ico`
 - `scripts/check-mirror.sh` — confere as crates e os assets (`craft-fonts`) espelhados do `local-libs` contra a fonte (CI e `xtask ci`)
 

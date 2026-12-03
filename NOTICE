@@ -17,8 +17,6 @@ libs/winit/LICENSE).
 craft-libs (libs/craft-libs) - the suite's shared crates, MIT License or Apache License 2.0, at
 your option, unless a crate's own Cargo.toml says otherwise. craft-update (libs/craft-libs/crates/
 update) is the suite's permanent fork of the ArtCraft updater: same licence, diverged code.
-minisign-verify 0.3.0 (a dependency of craft-update) - MIT License.
-
 rfd (native file dialogs) - MIT License or Apache License 2.0; on Linux it drives the XDG desktop
 portal through zbus (MIT License).
 Builds made with craft-fonts (the CRAFT_FONTS_DIR build input; this repository vendors it at
