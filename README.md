@@ -62,7 +62,7 @@ What is weak or missing is in the [roadmap](ROADMAP.md).
 
 - Your maps never leave the computer.
 - On start the app asks GitHub whether a newer version exists, and installs it only if you accept (Help →
-  Check for Updates asks again). There is no setting to turn the start-up check off yet.
+  Check for Updates asks again); Settings → "Check for updates at startup" turns the start-up check off.
 - AI does nothing until you add a connection: a provider preset (Google Gemini, OpenAI, Groq, OpenRouter,
   OpenCode Zen or Go) with your key, which the operating system's keychain holds, or any OpenAI-compatible
   base URL, which is how a local server such as Ollama or llama.cpp fits in (a base URL on this computer needs
