@@ -81,12 +81,9 @@ PowerShell). The in-app updater makes the same check and refuses a file that doe
 
 ## Where it comes from
 
-Local Mindmap is a Rust rewrite of **LocalMind**, an earlier mind-map app of ours built with Electron, React
-and TypeScript. The Electron code is gone; what it left is the behaviour: the balanced four-way layout and its
-constants, the `.tmind` format, the text of the exports, and the test cases that pinned them, so the maps you
-already have open as they are. The differences found at the port are recorded in
-[UPSTREAM-SYNC.md](UPSTREAM-SYNC.md). The old app had a local AI engine built on llama.cpp; it is not here,
-because this suite is Rust only.
+Local Mindmap is our own app, written in Rust. The balanced four-way layout, the `.tmind` format and the
+text of the exports are fixed by its tests, so a map saved by one version opens the same in the next. There is
+no AI engine inside the app: AI goes through a provider you connect, because this suite is Rust only.
 
 There is no upstream project to fork: the app itself is ours. What comes from elsewhere is the shared
 foundation, vendored in `libs/`: the suite's forks of storytold's egui (commit `6d518fc`) and winit
@@ -125,7 +122,7 @@ cargo xtask ci           # all local checks
 
 Local Mindmap follows the same rules as every Local app: local files and no account, Rust only (including
 the UI and the cryptography), one self-contained repository per app, governed dependencies and releases
-built from a tag. Most of the code is written by AI coding agents (Claude Code and OpenCode) from
+built from a tag. Most of the code is written by AI coding agents from
 written plans, reviewed by the maintainer and held to the same checks and CI. The reasons for each decision:
 [How we make the Local apps](https://github.com/Styx-Studios/.github/blob/main/profile/README.md#how-we-make-the-local-apps).
 

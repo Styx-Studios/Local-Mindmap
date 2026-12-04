@@ -1,108 +1,138 @@
 # AGENTS.md — Local Mindmap
 
-App desktop da suíte Local: **Rust puro + egui forkado**, sem webview/React/TS. Mapas mentais com
-layout equilibrado nas quatro direções; o formato é o `.tmind` do **LocalMind** (Electron), que é a
-spec de comportamento deste port. O código Electron não existe mais na máquina (nem em
-`C:\Dev\legado\Local\`) nem como repo no GitHub; a spec ficou só no histórico do git.
+Desktop app of the Local suite: **pure Rust + forked egui**, no webview/React/TS. Mind maps with
+a balanced layout in all four directions, saved as `.tmind` files; the layout, the format and the exports are
+pinned by the tests.
 
-Estrutura e regras vêm do padrão craft (`docs/planos/padrao-craft.md` no dev-notes).
+Structure and rules come from the craft standard (`docs/planos/padrao-craft.md` in dev-notes).
 
-## Regras
-- **Dependências:** toda dep que entra/sai/atualiza exige `Cargo.lock` commitado + linha no
-  inventário do repo `Styx-Studios/local-deps` (regra completa em `local-deps/WORKFLOW.md`).
-- **Sem fontes git:** nenhuma dependência pode apontar para `git+` (o CI valida; vale para o
-  `Cargo.lock` da raiz e o de `libs/craft-libs`). Tudo vem do crates.io (pinado pelo lock) ou de
-  `libs/` (vendored). Dep nova também precisa ser pure Rust (sem C).
-- **egui/winit/craft-libs do fork vendored**, nunca do crates.io; nunca `lab-ui`.
-- **craft-update tem fonte única** (`Styx-Studios/local-libs`): a cópia em `libs/craft-libs/crates/update`
-  é espelho — mudança se faz na fonte e replica com `scripts/sync.ps1 -Mode push`. **Toda** mudança na
-  fonte passa `rustfmt --edition 2024` na raiz do `local-libs` antes do commit (a config
-  `max_width=150`/`use_small_heuristics="Max"` está lá); sem isso o rustfmt do CI reformata o crate
-  inteiro no estilo errado e o estrago se replica aos 13 apps.
-- **Never-crash:** nada de `unwrap`/`expect`/`panic!`/`unreachable!`/`todo!` fora de testes (o clippy
-  barra), `unsafe` proibido. Toda entrada (caminho, arquivo, argumento) é hostil até prova em
-  contrário.
-- **O mapa é do usuário:** nada de campo perdido no round-trip do `.tmind`, nada de gravação não
-  atômica. Formato proprietário? Só o `.tmind`, que é aberto e já existia antes deste app.
-- **Commit:** mensagem em português, sem Co-Authored-By, paths explícitos.
-- **Release:** `cargo xtask version set X.Y.Z` **antes** de toda tag → tag `vX.Y.Z` → o Actions
-  builda e publica. Mínimo local.
-- **Disco:** no workspace do João vale a política de `target/` do dev-notes (`MEMORY.md` §4 — limpa o que
-  está frio ou feito, mantém durante iteração ativa); fora dele, `cargo clean` ao terminar. Builds pesados são do CI.
+## How work reaches `main` (common to every Local app)
 
-## Estrutura
-- `apps/localmindmap` — o app: `main.rs` (args, ícone, janela), `app.rs` (menus, toolbar, About com
-  update), `canvas.rs` (desenho e interação do mapa, minimapa, alça de largura, "+" nos 4 lados da
-  raiz), `edit.rs` (seleção, texto inline, menu do cartão, nota, "Mover para…" com pai/lado, Ajuda,
-  teclado e undo), `ai.rs` (as 5 ações, o chat e o strip de status/erro, desenhado antes do canvas;
-  o chat e o formulário de conexões são o `craft-ai-ui` da suíte, e o mapa vai como contexto do
-  painel), `close.rs` (o guardar-antes-de-fechar: a máquina de estado do close e o modal
-  Salvar/Não salvar/Cancelar), `export.rs`
-  (Markdown/HTML/SVG), `png.rs` (o PNG pela tesselação do epaint), `theme.rs` (os 7 temas, com o
-  claro craft), `doc.rs` (o mapa aberto e o arquivo), `prefs.rs` (idioma e tema), `legacy.rs` (os
-  nomes do "Local Mind": pastas de prefs/dados/cache/portátil e chaves do chaveiro que a migração
-  traz uma vez, sem sobrescrever nem apagar; e as env vars novas com fallback nas antigas), `i18n.rs`,
+This repository is one of the Local apps. The suite-wide rules live in the maintainer's private
+`dev-notes` repository (`AGENTS.md`, `MEMORY.md`, `docs/git-protocol.md`, `docs/planos/padrao-craft.md`).
+**If you are an agent and that repository is not on this machine, stop and ask the maintainer before
+changing anything:** the rules below are the summary, not the whole.
+
+- **Never in the main checkout.** Work in a worktree `<root>/worktree-claude/<repo>-<topic>` on a
+  branch `claude/<topic>`, created from an up-to-date `origin/main`; push the branch. The main
+  checkout stays clean on `main`. Nothing is committed directly to `main`.
+- **Commits:** in Portuguese, one intent per commit, no `Co-Authored-By`. Everything published in the
+  repository (README, ROADMAP, docs, code comments, this file) is in English.
+- **Local gate before every push:** `cargo xtask ci` (format, clippy with `-D warnings`, build, unit
+  and kittest tests, the app's own checks, `cargo deny`, the `local-libs` mirror check). Never
+  `cargo fmt --all`: it reformats the vendored code in `libs/`. Changed `packaging/`? The gate still
+  runs: tests read the `.wxs`, `.desktop` and metainfo files.
+- **Release only through `release.sh`** (`Styx-Studios-Crates/scripts/release.sh <app> <branch> <X.Y.Z>`
+  in `dev-notes`): it merges the green branch, bumps the version, waits for CI on `main` and pushes
+  the tag; GitHub Actions builds and publishes. Never create a tag or a release by hand. Changes that
+  do not alter the binary (docs, this file, README, workflows, `deny.toml`) need no release: open a
+  pull request from the `claude/<topic>` branch, wait for green CI and merge it; no version bump, no tag.
+- **Delivery standard** for code and UI:
+  - a clean-context review of each unit before the next one;
+  - a test that fails without the change for every bug, and a test for every new function;
+    `cargo test` never reads or writes the user's real settings, files or AI connections;
+  - UI: a visual pass in light and dark, at the window's minimum width and at about 1100 px, using
+    mouse **and** keyboard;
+  - accessibility: every new or touched control has a name, the right role and works from the
+    keyboard (visible focus, Tab order, Enter/Space, Esc), with an automatic kittest check on the
+    AccessKit tree;
+  - docs that the change made false (README, ROADMAP, this file) fixed in the same change.
+- **Dependencies:** every added, removed or updated dependency needs the committed `Cargo.lock` and a
+  line in the `Styx-Studios/local-deps` inventory. No git dependencies.
+- **Shared code** (`craft-update`, `craft-mcp`, `craft-ai-ui`, `craft-icons`, `craft-palette` under
+  `libs/craft-libs/crates/`, the fonts under `assets/craft-fonts/`, and `libs/local-ai/` where the app
+  has it): these are mirrors of `Styx-Studios/local-libs` and `Styx-Studios/local-ai`. Change them at
+  the source and sync; `scripts/check-mirror.sh` fails otherwise.
+- **Secrets:** never read, copy or print keys, keystores, passphrases or `.env` files.
+
+## Rules
+- **No git sources:** no dependency may point to `git+` (CI checks it; this applies to the root
+  `Cargo.lock` and to the one in `libs/craft-libs`). Everything comes from crates.io (pinned by the lock) or from
+  `libs/` (vendored). A new dependency must also be pure Rust (no C).
+- **egui/winit/craft-libs from the vendored fork**, never from crates.io; never `lab-ui`.
+- **craft-update has a single source** (`Styx-Studios/local-libs`): the copy in `libs/craft-libs/crates/update`
+  is a mirror — changes are made at the source and replicated with `scripts/sync.ps1 -Mode push`. **Every** change at the
+  source runs `rustfmt --edition 2024` at the root of `local-libs` before the commit (the config
+  `max_width=150`/`use_small_heuristics="Max"` lives there); without it CI's rustfmt reformats the whole crate
+  in the wrong style and the damage spreads to every app of the suite.
+- **Never-crash:** no `unwrap`/`expect`/`panic!`/`unreachable!`/`todo!` outside tests (clippy
+  blocks them), `unsafe` forbidden. Every input (path, file, argument) is hostile until proven
+  otherwise.
+- **The map belongs to the user:** no field lost in the `.tmind` round-trip, no non-atomic
+  write. Proprietary format? Only `.tmind`, which is open and existed before this app.
+- **Disk:** on the maintainer's workstation the `target/` policy of `dev-notes` (`MEMORY.md` §4) applies; elsewhere, `cargo clean` when done.
+
+## Structure
+- `apps/localmindmap` — the app: `main.rs` (args, icon, window), `app.rs` (menus, toolbar, About with
+  update), `canvas.rs` (drawing and interaction of the map, minimap, width handle, "+" on the 4 sides of the
+  root), `edit.rs` (selection, inline text, card menu, note, "Move to…" with parent/side, Help,
+  keyboard and undo), `ai.rs` (the 5 actions, the chat and the status/error strip, drawn before the canvas;
+  the chat and the connections form are the suite's `craft-ai-ui`, and the map goes as the panel's
+  context), `close.rs` (save-before-close: the close state machine and the
+  Save/Don't save/Cancel modal), `export.rs`
+  (Markdown/HTML/SVG), `png.rs` (the PNG through epaint's tessellation), `theme.rs` (the 7 themes, with the
+  craft light one), `doc.rs` (the open map and the file), `prefs.rs` (language and theme), `legacy.rs` (the
+  "Local Mind" names: prefs/data/cache/portable folders and keyring keys that the migration
+  brings over once, without overwriting or deleting; and the new env vars with fallback to the old ones), `i18n.rs`,
   `pickers.rs`, `fonts.rs`, `suite_entry.rs`, `build.rs`
-- `crates/localmindmap-ai` — prompts localizados, o extrator JSON tolerante, as 5 ações + o chat, o
-  `outline` (o mapa como contexto do chat, com orçamento) e o `Backend` (o seam para a rede; os
-  testes unitários usam um mock, o e2e em `tests/sse_e2e.rs` sobe um servidor SSE em `127.0.0.1` e
-  o `tests/real_e2e.rs` (ignorado) fala com um provedor real pelo `ai-test.env`)
-- `crates/localmindmap-model` — nós, a árvore dos `parentId`, as edições e o histórico (L1,
-  `Class::Standalone`: não depende de crate do workspace)
-- `crates/localmindmap-layout` — onde cada cartão fica (port do `layout.ts` do app antigo, mesmas
-  constantes; L2)
-- `crates/localmindmap-io` — leitura/escrita do `.tmind`, gravação atômica (L2)
-- `libs/` — forks vendored: `craft-libs` (com `crates/update` espelhado do `local-libs`),
+- `crates/localmindmap-ai` — localized prompts, the tolerant JSON extractor, the 5 actions + the chat, the
+  `outline` (the map as chat context, with a budget) and the `Backend` (the seam for the network; the
+  unit tests use a mock, the e2e in `tests/sse_e2e.rs` starts an SSE server on `127.0.0.1` and
+  `tests/real_e2e.rs` (ignored) talks to a real provider through `ai-test.env`)
+- `crates/localmindmap-model` — nodes, the `parentId` tree, the edits and the history (L1,
+  `Class::Standalone`: does not depend on any workspace crate)
+- `crates/localmindmap-layout` — where each card goes (the balanced four-way layout, constants pinned
+  by tests; L2)
+- `crates/localmindmap-io` — reading/writing `.tmind`, atomic writes (L2)
+- `libs/` — vendored forks: `craft-libs` (with `crates/update` mirrored from `local-libs`),
   `egui` 6d518fc, `winit` a517b38, `winprint.rs`, `rustls-rustcrypto`
-- `assets/` — `app-icon/` (dois mestres: normal e small), `craft-fonts/` vendored,
+- `assets/` — `app-icon/` (two masters: normal and small), `craft-fonts/` vendored,
   `ATTRIBUTION.md`
-- `i18n/locales/` — catálogos TSV `context⇥fonte EN⇥tradução`, embutidos pelo `build.rs`
+- `i18n/locales/` — TSV catalogues `context⇥EN source⇥translation`, embedded by `build.rs`
 - `packaging/` — Windows (WiX/MSI), Linux (AppImage/deb/rpm/tar), Arch (PKGBUILD)
 - `xtask/` — `ci`, `fmt`, `assets`, `layers`, `version`, `ico`
-- `scripts/check-mirror.sh` — confere as crates e os assets (`craft-fonts`) espelhados do `local-libs` contra a fonte (CI e `xtask ci`)
+- `scripts/check-mirror.sh` — checks the crates and assets (`craft-fonts`) mirrored from `local-libs` against the source (CI and `xtask ci`)
 
 ## Build
 ```
 cargo build --locked          # debug
-cargo test --locked           # as fontes vendored entram sempre (.cargo/config.toml), igual ao CI
-cargo xtask ci                # o gate local: o mesmo que o CI (fmt, clippy, build, assets, layers,
-                              # testes, cargo-deny, espelhos do local-libs)
+cargo test --locked           # the vendored sources are always used (.cargo/config.toml), same as CI
+cargo xtask ci                # the local gate: the same as CI (fmt, clippy, build, assets, layers,
+                              # tests, cargo-deny, local-libs mirrors)
 packaging/windows/package.ps1 # MSI + portable (Windows)
 packaging/linux/package.sh    # AppImage/deb/rpm/tar (Linux)
 ```
 
 ## Assets
-- Nenhum asset de produto proprietário. Só trabalho próprio, domínio público/CC0, CC-BY com
-  atribuição, OFL ou permissivo (MIT/Apache).
-- Todo asset tem linha em `assets/ATTRIBUTION.md` no mesmo commit (`cargo xtask assets` valida;
-  `libs/` é árvore vendored e carrega a atribuição de origem).
-- Fontes fora do que o egui embute vivem no craft-fonts (`assets/craft-fonts`).
+- No proprietary product assets. Only own work, public domain/CC0, CC-BY with
+  attribution, OFL or permissive (MIT/Apache).
+- Every asset has a line in `assets/ATTRIBUTION.md` in the same commit (`cargo xtask assets` checks it;
+  `libs/` is a vendored tree and carries the attribution of its origin).
+- Fonts beyond what egui embeds live in craft-fonts (`assets/craft-fonts`).
 
 ## Agent-native (MCP)
-Todo comando do app é alcançável por um agente. O servidor é `localmindmap mcp` (stdio), sobre o
-`craft-mcp` da suíte (`libs/craft-libs/crates/mcp`, fonte `local-libs` — espelho, não editar), com
-três ferramentas: `command_list` (o catálogo: id, rótulo, menu, `appOnly` e o schema dos parâmetros),
-`command_run` (um id com `params`) e `command_batch` (passos em ordem, com `"$N.path"` puxando o
-resultado de um passo anterior). Sem cliente MCP: `localmindmap commands [--search TEXT]` imprime o
-catálogo e `localmindmap run --script job.json` roda os mesmos passos. O catálogo é
-`src/automation/catalogue.rs`: os comandos da paleta (`src/app/commands.rs`) mais `doc.inspect`, o
-lado de leitura do mesmo mapa (os nós e os ids que os comandos de edição recebem). Nada de ação nova.
+Every app command is reachable by an agent. The server is `localmindmap mcp` (stdio), on top of the
+suite's `craft-mcp` (`libs/craft-libs/crates/mcp`, source `local-libs` — mirror, do not edit), with
+three tools: `command_list` (the catalogue: id, label, menu, `appOnly` and the parameter schema),
+`command_run` (one id with `params`) and `command_batch` (steps in order, with `"$N.path"` pulling the
+result of an earlier step). Without an MCP client: `localmindmap commands [--search TEXT]` prints the
+catalogue and `localmindmap run --script job.json` runs the same steps. The catalogue is
+`src/automation/catalogue.rs`: the palette commands (`src/app/commands.rs`) plus `doc.inspect`, the
+read side of the same map (the nodes and the ids that the edit commands take). No new actions.
 
-O mapa é o documento: o headless abre, edita, salva e exporta **pelo próprio editor do app**
-(`src/automation/session.rs` roda sobre `Editor`, com histórico de undo e gravação atômica do
-`.tmind`), e a janela usa as mesmas funções em `src/live.rs`. O que precisa da janela (viewport,
-diálogos, painel de IA, updater, sair) diz `appOnly` e o headless o recusa apontando o modo live.
+The map is the document: the headless mode opens, edits, saves and exports **through the app's own editor**
+(`src/automation/session.rs` runs on `Editor`, with undo history and atomic writes of the
+`.tmind`), and the window uses the same functions in `src/live.rs`. What needs the window (viewport,
+dialogs, AI panel, updater, quit) says `appOnly` and the headless mode refuses it, pointing to live mode.
 
-Modo live: `localmindmap --control PORT` abre o canal JSON em `127.0.0.1` e
-`localmindmap mcp --connect PORT` liga o MCP nele (porta nua = loopback; host que não é loopback é
-recusado antes de conectar). `--automation-read-root DIR`/`--automation-write-root DIR`
-(repetíveis, `--flag=DIR`) confinam os arquivos que os comandos abrem, salvam e exportam; uma espécie
-sem raiz não concede nada daquele acesso e, sem nenhuma flag, não há confinamento. Com um app
-rodando, as flags vão para o app. As três vias têm teste em `tests/agent_native.rs`.
+Live mode: `localmindmap --control PORT` opens the JSON channel on `127.0.0.1` and
+`localmindmap mcp --connect PORT` connects MCP to it (bare port = loopback; a host that is not loopback is
+refused before connecting). `--automation-read-root DIR`/`--automation-write-root DIR`
+(repeatable, `--flag=DIR`) confine the files the commands open, save and export; a kind
+without a root grants none of that access and, with no flag at all, there is no confinement. With an app
+running, the flags go to the app. All three paths have tests in `tests/agent_native.rs`.
 
-## Upstream e a pasta `C:\Dev\storytold`
+## Upstream and the `C:\Dev\storytold` folder
 
-Menções a `storytold/*` em código, comentários, docs e atribuições são referência histórica e
-obrigação de licença. **Nada** é lido de `C:\Dev\storytold` em build, teste ou release. A spec
-funcional deste port é o **LocalMind Electron**, que não existe mais na máquina (só no histórico do
-git; sem repo no GitHub). Este repositório não o altera.
+Mentions of `storytold/*` in code, comments, docs and attributions are historical reference and
+a license obligation. **Nothing** is read from `C:\Dev\storytold` in build, test or release.
