@@ -3,15 +3,16 @@ name: Release
 # Tag vX.Y.Z -> builda Windows (MSI + portable) e Linux (AppImage, deb, rpm, tar.gz),
 # empacota o Arch a partir do tarball e publica tudo na GitHub Release da tag.
 #
-# Antes da primeira tag: `cargo xtask version set X.Y.Z` (o binário é quem reporta a versão ao
-# updater).
+# Antes da primeira tag do app: `cargo xtask version set X.Y.Z` (o binário é quem reporta a versão
+# ao updater). O molde em si não tagueia.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
+# Só o job que publica escreve no repo (permissions dele); o build roda com leitura.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   windows:
@@ -24,8 +25,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Fontes vendored
         run: 'echo "CRAFT_FONTS_DIR=$env:GITHUB_WORKSPACE\assets\craft-fonts" >> $env:GITHUB_ENV'
       - name: WiX Toolset
@@ -38,6 +41,7 @@ jobs:
         with:
           name: windows
           path: dist/release/*
+          if-no-files-found: error
 
   linux:
     runs-on: ubuntu-22.04
@@ -46,8 +50,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Fontes vendored
         run: echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/assets/craft-fonts" >> "$GITHUB_ENV"
       - name: Dependências de empacotamento
@@ -75,6 +81,7 @@ jobs:
         with:
           name: linux
           path: dist/release/*
+          if-no-files-found: error
 
   arch:
     needs: linux
@@ -122,7 +129,10 @@ jobs:
   publish:
     needs: [windows, linux, arch]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
         with:

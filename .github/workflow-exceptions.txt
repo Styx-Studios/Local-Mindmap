@@ -1,0 +1,16 @@
+# Differences from the local-app-template workflows (ci.yml, release.yml) that this app keeps on purpose.
+# Checked by check-workflows.py (dev-notes, Styx-Studios-Crates/scripts): any other difference is an error.
+# Change a workflow -> run `check-workflows.py --write <app>` and give every new block its reason.
+# "subst" lines rename the template's placeholders; each "@@ file | reason" block is one diff hunk
+# ("-" template, "+" this app, " " context).
+
+subst com.localapp.app => com.localmind.app
+subst localapp => localmindmap
+subst LOCALAPP => LOCALMINDMAP
+subst Local App => Local Mindmap
+
+@@ ci.yml | Check runs in 9-13 min
+     runs-on: ${{ matrix.os }}
+-    timeout-minutes: 60
++    timeout-minutes: 30
+     steps:
