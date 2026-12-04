@@ -2,8 +2,8 @@
 
 Desktop app of the Local suite: **pure Rust + forked egui**, no webview/React/TS. Mind maps with
 a balanced layout in all four directions; the format is the `.tmind` of **LocalMind** (Electron), which is the
-behaviour spec of this port. The Electron code no longer exists on the machine (not even in
-`C:\Dev\legado\Local\`) nor as a repository on GitHub; the spec survives only in the git history.
+behaviour spec of this port. The original Electron code no longer exists, on disk or as a repository on GitHub; the spec survives
+only in the git history.
 
 Structure and rules come from the craft standard (`docs/planos/padrao-craft.md` in dev-notes).
 
@@ -38,9 +38,10 @@ changing anything:** the rules below are the summary, not the whole.
   - docs that the change made false (README, ROADMAP, this file) fixed in the same change.
 - **Dependencies:** every added, removed or updated dependency needs the committed `Cargo.lock` and a
   line in the `Styx-Studios/local-deps` inventory. No git dependencies.
-- **Shared crates** (`craft-update`, `craft-mcp`, `craft-ai-ui`, `craft-icons`, `craft-palette`,
-  `local-ai`, fonts): the copies under `libs/` are mirrors of `Styx-Studios/local-libs` and
-  `Styx-Studios/local-ai`. Change them at the source and sync; `scripts/check-mirror.sh` fails otherwise.
+- **Shared code** (`craft-update`, `craft-mcp`, `craft-ai-ui`, `craft-icons`, `craft-palette` under
+  `libs/craft-libs/crates/`, the fonts under `assets/craft-fonts/`, and `libs/local-ai/` where the app
+  has it): these are mirrors of `Styx-Studios/local-libs` and `Styx-Studios/local-ai`. Change them at
+  the source and sync; `scripts/check-mirror.sh` fails otherwise.
 - **Secrets:** never read, copy or print keys, keystores, passphrases or `.env` files.
 
 ## Rules
