@@ -41,7 +41,7 @@ fn main() -> ExitCode {
         Some("layers") => cmd_layers(),
         Some("assets") => assets::run(&root()),
         Some("fmt") => cmd_fmt(),
-        Some("ci") => wix_check::run().and_then(|()| cmd_ci()),
+        Some("ci") => wix_check::around(cmd_ci),
         Some("wix") => wix_check::run(),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");
