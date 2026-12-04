@@ -1,9 +1,8 @@
 # AGENTS.md — Local Mindmap
 
 Desktop app of the Local suite: **pure Rust + forked egui**, no webview/React/TS. Mind maps with
-a balanced layout in all four directions; the format is the `.tmind` of **LocalMind** (Electron), which is the
-behaviour spec of this port. The original Electron code no longer exists, on disk or as a repository on GitHub; the spec survives
-only in the git history.
+a balanced layout in all four directions, saved as `.tmind` files; the layout, the format and the exports are
+pinned by the tests.
 
 Structure and rules come from the craft standard (`docs/planos/padrao-craft.md` in dev-notes).
 
@@ -82,8 +81,8 @@ changing anything:** the rules below are the summary, not the whole.
   `tests/real_e2e.rs` (ignored) talks to a real provider through `ai-test.env`)
 - `crates/localmindmap-model` — nodes, the `parentId` tree, the edits and the history (L1,
   `Class::Standalone`: does not depend on any workspace crate)
-- `crates/localmindmap-layout` — where each card goes (port of the old app's `layout.ts`, same
-  constants; L2)
+- `crates/localmindmap-layout` — where each card goes (the balanced four-way layout, constants pinned
+  by tests; L2)
 - `crates/localmindmap-io` — reading/writing `.tmind`, atomic writes (L2)
 - `libs/` — vendored forks: `craft-libs` (with `crates/update` mirrored from `local-libs`),
   `egui` 6d518fc, `winit` a517b38, `winprint.rs`, `rustls-rustcrypto`
@@ -136,6 +135,4 @@ running, the flags go to the app. All three paths have tests in `tests/agent_nat
 ## Upstream and the `C:\Dev\storytold` folder
 
 Mentions of `storytold/*` in code, comments, docs and attributions are historical reference and
-a license obligation. **Nothing** is read from `C:\Dev\storytold` in build, test or release. The functional
-spec of this port is the **LocalMind Electron** app, which no longer exists on the machine (only in the
-git history; no repository on GitHub). This repository does not change it.
+a license obligation. **Nothing** is read from `C:\Dev\storytold` in build, test or release.
