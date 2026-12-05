@@ -195,10 +195,21 @@ fn shot(harness: &mut Harness<'_, Editor>, name: &str) {
     if std::fs::create_dir_all(&directory).is_err() {
         return;
     }
+    // One more pass at a round time: whatever is animated by the clock (the AI strip's spinner)
+    // is drawn the same in every run, however many passes the test took to get here, so two
+    // captures of the same screen can be compared pixel by pixel. The clock only moves forward
+    // (egui requires it): the next multiple of `QA_SHOT_EVERY` after the current time.
+    let now = harness.ctx.input(|input| input.time);
+    harness.input_mut().time = Some(((now / QA_SHOT_EVERY).floor() + 1.0) * QA_SHOT_EVERY);
+    harness.run_steps(1);
     if let Ok(image) = harness.render() {
         let _ = image.save(directory.join(format!("{name}.png")));
     }
+    harness.input_mut().time = None;
 }
+
+/// QA captures are drawn at multiples of this many seconds, far more than a test runs between two.
+const QA_SHOT_EVERY: f64 = 1000.0;
 
 fn node_text(editor: &Editor, id: &str) -> Option<String> {
     editor.doc.map.node(id).map(|n| n.text.clone())
