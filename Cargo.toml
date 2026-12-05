@@ -31,6 +31,9 @@ craft-update = { version = "=0.1.0", path = "libs/craft-libs/crates/update/", fe
 # The suite's AI surface (connections form, status strip, chat panel). Source: local-libs.
 craft-ai-ui = { path = "libs/craft-libs/crates/ai-ui/" }
 craft-window = { path = "libs/craft-libs/crates/window/", features = ["egui"] }
+# `graphics`: the window's backends (DirectX 12 alone on Windows; a faulting Vulkan or GL driver
+# otherwise takes the process down before the window appears).
+craft-platform = { path = "libs/craft-libs/crates/platform/", features = ["eframe"] }
 # Linux: the desktop's light/dark choice reaches `ctx.system_theme()` (winit reports none there);
 # source of truth in local-libs, vendored here and replicated by its sync.ps1.
 craft-desktop-theme = { path = "libs/craft-libs/crates/desktop-theme/" }

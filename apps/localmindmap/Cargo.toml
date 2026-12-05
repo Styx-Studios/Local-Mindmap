@@ -18,6 +18,7 @@ craft-update = { workspace = true }
 # The chat panel and the connections form of the suite's AI surface.
 craft-ai-ui = { workspace = true }
 craft-window = { workspace = true }
+craft-platform = { workspace = true }
 craft-desktop-theme = { workspace = true }
 craft-icons = { workspace = true }
 craft-palette = { workspace = true }
