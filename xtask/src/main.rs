@@ -32,6 +32,23 @@ commands:
 A born app adds its own commands (ci, models, parity.) next to these.
 ";
 
+/// The bash that runs this repository's scripts. On Windows, the one Git for Windows installs: a bare
+/// `bash` resolves to `System32\bash.exe` first, the WSL launcher, and once WSL has a distribution the
+/// script runs inside Linux (no git there, other paths) instead of failing to start.
+fn bash() -> std::path::PathBuf {
+    if cfg!(windows) {
+        let git_bash = |var: &str, rest: &str| std::env::var_os(var).map(|dir| std::path::PathBuf::from(dir).join(rest));
+        let found = [git_bash("ProgramFiles", "Git/bin/bash.exe"), git_bash("LocalAppData", "Programs/Git/bin/bash.exe")]
+            .into_iter()
+            .flatten()
+            .find(|p| p.is_file());
+        if let Some(path) = found {
+            return path;
+        }
+    }
+    "bash".into()
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
@@ -176,7 +193,7 @@ fn cmd_ci() -> Result<(), String> {
     } else {
         eprintln!("note: cargo-deny not installed (cargo install cargo-deny --locked): skipped, the CI runs it");
     }
-    let mut c = Command::new("bash");
+    let mut c = Command::new(bash());
     c.current_dir(root()).arg("scripts/check-mirror.sh");
     match c.status() {
         Ok(status) if status.success() => Ok(()),
