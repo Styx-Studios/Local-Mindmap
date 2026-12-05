@@ -99,7 +99,7 @@ codegen-units = 1
 debug = false
 
 # The egui family and winit are vendored forks under libs/ (path sources: egui
-# 6d518fc799681571963842f95b55a6b68431b15a, winit a517b3846ee8457d84ee4975110bfda6797c44dc).
+# 079906a4e03f06680c1e971808416a25827c6685, winit 3fd7ae64762f82a73b78bd24f453f82c4291067d).
 # rustls-rustcrypto is the suite's fork (libs/rustls-rustcrypto) that the vendored craft-update
 # pins: the upstream alpha still pulls rustls-webpki 0.102 for `alg_id` alone.
 [patch.crates-io]
