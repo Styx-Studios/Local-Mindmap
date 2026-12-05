@@ -85,7 +85,7 @@ changing anything:** the rules below are the summary, not the whole.
   by tests; L2)
 - `crates/localmindmap-io` — reading/writing `.tmind`, atomic writes (L2)
 - `libs/` — vendored forks: `craft-libs` (with `crates/update` mirrored from `local-libs`),
-  `egui` 6d518fc, `winit` a517b38, `winprint.rs`, `rustls-rustcrypto`
+  `egui` 079906a, `winit` 3fd7ae6, `winprint.rs`, `rustls-rustcrypto`
 - `assets/` — `app-icon/` (two masters: normal and small), `craft-fonts/` vendored,
   `ATTRIBUTION.md`
 - `i18n/locales/` — TSV catalogues `context⇥EN source⇥translation`, embedded by `build.rs`

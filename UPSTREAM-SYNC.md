@@ -181,8 +181,8 @@ espelhos dos irmãos (office/pdf/obsidian) precisam do mesmo sync antes de reler
 
 | Árvore | Origem | Revisão | Sync |
 |---|---|---|---|
-| `libs/egui` | storytold/egui (fork do egui) | `6d518fc799681571963842f95b55a6b68431b15a` | skill `sync-upstream`; patches da suíte (bidi, scripting, viewport hooks) |
-| `libs/winit` | storytold/winit (fork do winit) | `a517b3846ee8457d84ee4975110bfda6797c44dc` | idem |
+| `libs/egui` | storytold/egui (fork do egui) | `079906a4e03f06680c1e971808416a25827c6685` | skill `sync-upstream`; patches da suíte (bidi, scripting, viewport hooks) |
+| `libs/winit` | storytold/winit (fork do winit) | `3fd7ae64762f82a73b78bd24f453f82c4291067d` | idem |
 | `libs/craft-libs` | storytold/craft-libs | base `1e6f1278` | idem, **exceto** `crates/update` (abaixo) |
 | `libs/craft-libs/crates/update` | **`Styx-Studios/local-libs`** | `HASHES.update` da fonte | **fora do sync-upstream**: fork permanente consciente. Mudança vai na fonte e replica com `scripts/sync.ps1 -Mode push`; a cópia aqui é espelho e nunca se edita in place |
 | `libs/craft-libs/crates/platform`, `libs/craft-libs/crates/i18n`, `libs/craft-libs/crates/window` | **`Styx-Studios/local-libs`** (ours since 2026-12-04) | `HASHES.platform`, `HASHES.i18n`, `HASHES.window` of the source | **out of `sync-upstream`**, like `update`: change them in the source and replicate with `scripts/sync.ps1 -Crate <crate> -Mode push`; `scripts/check-mirror.sh` fails on an edited copy |

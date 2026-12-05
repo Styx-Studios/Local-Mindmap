@@ -8,7 +8,7 @@ Third-party material
 This product bundles third-party material under its own licenses, listed below. The per-file
 list (author, source, license) is in assets/ATTRIBUTION.md.
 
-egui (libs/egui, the suite's fork at 6d518fc), winit (libs/winit, the suite's fork at a517b38),
+egui (libs/egui, the suite's fork at 079906a), winit (libs/winit, the suite's fork at 3fd7ae6),
 eframe and the epaint family - MIT License or Apache License 2.0, at your option. Copyright the
 egui and winit contributors; the forks add the suite's patches (bidi, scripting, viewport hooks).
 Their licence files ship in the vendored trees (libs/egui/LICENSE-MIT, libs/egui/LICENSE-APACHE,
@@ -32,7 +32,7 @@ and Ubuntu Light, and Noto Emoji Regular when egui's `monochrome_emoji_fonts` fe
 workspace enables both `default_fonts` and `monochrome_emoji_fonts` on egui 0.37). The binaries
 embed these faces unmodified, registered through egui's default font definitions.
 Source for all of them (the same pin as the icon fonts below):
-https://github.com/storytold/egui/tree/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint_default_fonts/fonts
+https://github.com/storytold/egui/tree/079906a4e03f06680c1e971808416a25827c6685/crates/epaint_default_fonts/fonts
 Hack Regular (Hack-Regular.ttf) is Copyright (c) 2018 Source Foundry Authors and
 Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved. It is licensed under the MIT License, and
 the Bitstream Vera parts under the Bitstream Vera License with Reserved Font Names "Bitstream" and
@@ -278,7 +278,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 The UI's egui-icons.ttf subset and emoji-icon-font.ttf fallback are provided by epaint_default_fonts
 and registered through egui's default font definitions. They derive from emoji-icon-font by
 John Slegers, under the MIT License. The subset and full face share the following upstream notice.
-Source: https://github.com/storytold/egui/tree/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint_default_fonts/fonts
+Source: https://github.com/storytold/egui/tree/079906a4e03f06680c1e971808416a25827c6685/crates/epaint_default_fonts/fonts
 Original: https://github.com/jslegers/emoji-icon-font
 The following text is reproduced verbatim from emoji-icon-font-mit-license.txt:
 

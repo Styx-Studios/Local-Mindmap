@@ -86,8 +86,8 @@ text of the exports are fixed by its tests, so a map saved by one version opens 
 no AI engine inside the app: AI goes through a provider you connect, because this suite is Rust only.
 
 There is no upstream project to fork: the app itself is ours. What comes from elsewhere is the shared
-foundation, vendored in `libs/`: the suite's forks of storytold's egui (commit `6d518fc`) and winit
-(`a517b38`), the suite's craft-libs with its updater, and
+foundation, vendored in `libs/`: the suite's forks of storytold's egui (commit `079906a`) and winit
+(`3fd7ae6`), the suite's craft-libs with its updater, and
 [craft-fonts](https://github.com/storytold/craft-fonts), whose CJK faces release builds embed. Other vendored
 pieces are credited in [NOTICE](NOTICE) and [assets/ATTRIBUTION.md](assets/ATTRIBUTION.md). Nothing from
 `storytold/` is read at build, test or release.
