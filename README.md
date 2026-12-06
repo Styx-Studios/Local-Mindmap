@@ -56,6 +56,16 @@ intact, and fields this build does not know are written back untouched. The dial
 - Opening a map by the file association, a path on the command line or a file dropped on the window; closing a
   window with unsaved changes asks to save first.
 
+### Keyboard only and screen readers
+
+`Tab` and `Shift+Tab` walk every control of each screen and dialog, and `Space` or `Enter` activates the focused
+one; a test walks them on every change, so a control that Tab cannot reach fails the build. The one place where
+`Tab` means something else is the map itself: while the canvas holds the keyboard it creates a child card, and the
+arrow keys move the selection. Controls announce a name and a role to screen readers through AccessKit (UI
+Automation on Windows, AT-SPI on Linux); the cards are painted on the canvas and are not announced one by one. We
+have not yet run the app end to end with NVDA, Narrator or Orca: if something reads wrong or cannot be reached,
+please open an issue.
+
 What is weak or missing is in the [roadmap](ROADMAP.md).
 
 ## Network and privacy
