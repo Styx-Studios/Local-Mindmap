@@ -112,6 +112,8 @@ pub struct MenuState {
 pub struct NoteState {
     pub node: String,
     pub draft: String,
+    /// The field already took focus when the window opened (asking every frame would trap Tab in it).
+    focus_requested: bool,
 }
 
 /// The "move to…" dialog: which node, the parent picked so far, and (when that parent is the root)
@@ -355,7 +357,7 @@ impl Editor {
 
     pub fn open_note(&mut self, node: &str) {
         let Some(target) = self.doc.map.node(node) else { return };
-        self.note = Some(NoteState { node: node.to_string(), draft: target.note.clone().unwrap_or_default() });
+        self.note = Some(NoteState { node: node.to_string(), draft: target.note.clone().unwrap_or_default(), focus_requested: false });
         self.menu = None;
     }
 
@@ -623,6 +625,8 @@ impl Editor {
                             .margin(egui::Margin::same(2))
                             .show(ui);
                         let response = output.response.response;
+                        // The field has no visible label: it is named for screen readers.
+                        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(tl!("Edit text")));
                         if !editing.focus_requested {
                             response.request_focus();
                             // Everything selected: a double click means "replace this text".
@@ -983,7 +987,10 @@ impl Editor {
                 ui.add_space(4.0);
                 let field = ui.add(egui::TextEdit::multiline(&mut note.draft).desired_rows(8).desired_width(f32::INFINITY));
                 let field = field.labelled_by(subject_label.id);
-                field.request_focus();
+                if !note.focus_requested {
+                    field.request_focus();
+                    note.focus_requested = true;
+                }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!note.draft.is_empty(), egui::Button::new(tl!("Remove note"))).clicked() {
