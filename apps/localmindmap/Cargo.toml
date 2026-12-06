@@ -47,6 +47,8 @@ local-ai = { workspace = true }
 [dev-dependencies]
 # Headless UI tests of the canvas (egui_kittest): the map renders and answers a real click.
 egui_kittest = { workspace = true }
+# Keyboard reach: Tab stops at every enabled input widget of each screen and dialog.
+craft-a11y = { path = "../../libs/craft-libs/crates/a11y" }
 
 [build-dependencies]
 # Icon + VERSIONINFO for localmindmap.exe; build.rs only uses it when targeting Windows.

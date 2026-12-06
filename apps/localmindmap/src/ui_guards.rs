@@ -605,3 +605,65 @@ fn every_dialog_fits_the_narrow_window() {
         }
     }
 }
+
+/// Every screen and dialog of the window: Tab must reach every enabled control of each.
+#[test]
+fn tab_reaches_every_control() {
+    use crate::edit::{Editor, MenuState};
+    type Setup = Box<dyn Fn(&mut LocalApp)>;
+    fn editor(f: impl Fn(&mut Editor, &str) + 'static) -> Setup {
+        Box::new(move |app| {
+            let id = app.editor_mut().doc.map.root_id().map(str::to_string).unwrap_or_default();
+            f(app.editor_mut(), &id);
+        })
+    }
+    let mut setups: Vec<(&str, Setup)> = vec![
+        ("map", Box::new(|_| {})),
+        ("map, a node selected", editor(|e, id| e.selected = Some(id.into()))),
+        ("map, a node being edited", editor(|e, id| e.begin_edit(id))),
+        ("about", Box::new(|app| app.show_for_test(Shell::About))),
+        ("settings", Box::new(|app| app.show_for_test(Shell::Settings))),
+        ("command palette", Box::new(|app| app.show_for_test(Shell::Palette))),
+        ("unsaved changes", Box::new(|app| app.show_for_test(Shell::Unsaved))),
+        ("help", editor(|e, _| e.help_open = true)),
+        ("note", editor(|e, id| e.open_note(id))),
+        ("move to", editor(|e, id| e.open_move_to(id))),
+        ("generate", editor(|e, _| e.ai.generate_topic = Some("Sepse".into()))),
+        ("rewrite", editor(|e, id| e.ai.rewrite = Some((id.into(), String::new())))),
+        ("connections", editor(|e, _| e.ai.settings_open = true)),
+        ("chat", editor(|e, _| e.ai.chat_open = true)),
+        ("card menu", editor(|e, id| e.menu = Some(MenuState { node: id.into(), at: egui::pos2(400.0, 300.0) }))),
+    ];
+    setups.push((
+        "chat with a connection",
+        editor(|e, _| {
+            e.ai.use_connection(Some(local_ai::Connection {
+                id: "test".into(),
+                provider: "custom".into(),
+                label: "Test".into(),
+                base_url: "http://example.invalid/v1".into(),
+                model: "mock-model".into(),
+            }));
+            e.ai.chat_open = true;
+        }),
+    ));
+    let mut problems = Vec::new();
+    for (frame_name, frame) in frames() {
+        for (name, setup) in &setups {
+            // The frame only changes the window chrome: the dialogs are checked on the desktop frame.
+            if frame_name == "app" && !matches!(*name, "map" | "settings") {
+                continue;
+            }
+            let mut app = app(frame.clone(), "en", ThemeMode::Dark);
+            setup(&mut app);
+            let mut harness = harness(app, MEDIUM);
+            harness.run_steps(4);
+            // The palette is a composite: Tab takes focus to its list and the arrow keys move inside it.
+            let options = if *name == "command palette" { craft_a11y::Options::default().without_composite_items() } else { craft_a11y::Options::default() };
+            for finding in craft_a11y::not_reached_by_tab(&mut harness, &options) {
+                problems.push(format!("{frame_name} {name}: {finding}"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "Tab does not reach: {problems:#?}");
+}

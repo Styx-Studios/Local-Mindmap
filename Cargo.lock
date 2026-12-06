@@ -940,6 +940,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-a11y"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui_kittest",
+]
+
+[[package]]
 name = "craft-ai-ui"
 version = "0.1.0"
 dependencies = [
@@ -2713,6 +2721,7 @@ dependencies = [
 name = "localmindmap"
 version = "1.5.1"
 dependencies = [
+ "craft-a11y",
  "craft-ai-ui",
  "craft-desktop-theme",
  "craft-i18n",
