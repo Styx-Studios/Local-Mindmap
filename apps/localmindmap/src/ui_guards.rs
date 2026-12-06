@@ -659,7 +659,8 @@ fn tab_reaches_every_control() {
             let mut harness = harness(app, MEDIUM);
             harness.run_steps(4);
             // The palette is a composite: Tab takes focus to its list and the arrow keys move inside it.
-            let options = if *name == "command palette" { craft_a11y::Options::default().without_composite_items() } else { craft_a11y::Options::default() };
+            let options =
+                if *name == "command palette" { craft_a11y::Options::default().without_composite_items() } else { craft_a11y::Options::default() };
             for finding in craft_a11y::not_reached_by_tab(&mut harness, &options) {
                 problems.push(format!("{frame_name} {name}: {finding}"));
             }
