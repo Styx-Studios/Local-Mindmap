@@ -70,6 +70,7 @@ fn windows_resources() {
     res.set_icon("../../assets/app-icon/localmindmap.ico")
         .set("ProductName", "Local Mindmap")
         .set("FileDescription", "Local Mindmap - mind maps with a balanced layout")
+        .set("CompanyName", "Styx Studios")
         .set("LegalCopyright", "Copyright (c) the Local Mindmap authors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "localmindmap.exe")
         .set("InternalName", "localmindmap");
