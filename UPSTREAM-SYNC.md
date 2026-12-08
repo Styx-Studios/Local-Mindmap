@@ -187,7 +187,7 @@ espelhos dos irmãos (office/pdf/obsidian) precisam do mesmo sync antes de reler
 | `libs/craft-libs/crates/update` | **`Styx-Studios/local-libs`** | `HASHES.update` da fonte | **fora do sync-upstream**: fork permanente consciente. Mudança vai na fonte e replica com `scripts/sync.ps1 -Mode push`; a cópia aqui é espelho e nunca se edita in place |
 | `libs/craft-libs/crates/platform`, `libs/craft-libs/crates/i18n`, `libs/craft-libs/crates/window` | **`Styx-Studios/local-libs`** (ours since 2026-12-04) | `HASHES.platform`, `HASHES.i18n`, `HASHES.window` of the source | **out of `sync-upstream`**, like `update`: change them in the source and replicate with `scripts/sync.ps1 -Crate <crate> -Mode push`; `scripts/check-mirror.sh` fails on an edited copy |
 | `libs/winprint.rs` | alampy/winprint.rs (BSD-3) | `417ac3c` | usado por `craft-libs/crates/print` |
-| `libs/rustls-rustcrypto` | fork da suíte | — | o `craft-update` pina este fork (o upstream alpha puxa rustls-webpki 0.102 só por `alg_id`) |
+| `libs/rustls-rustcrypto` | fork da suíte | — | the updater pins it; the code is a mirror of `vendor/rustls-rustcrypto` in `Styx-Studios/local-libs` (`scripts/vendor.ps1 -Lib rustls-rustcrypto`), patches in its `PATCHES.md` |
 | `assets/craft-fonts` | storytold/craft-fonts | `b076417b5880bd4154bd22f00695b1d28c6bea83` | build input (`CRAFT_FONTS_DIR`) |
 
 O app nasceu do molde `Styx-Studios/local-app-template` (`nascer-app.ps1`): o script foi usado uma vez e
