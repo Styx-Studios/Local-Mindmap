@@ -7,7 +7,7 @@
 prepare_fonts() {
   # This repository vendors craft-fonts at assets/craft-fonts (the CI and release builds pass it
   # as CRAFT_FONTS_DIR); a sibling ../craft-fonts checkout still wins when it is the only one, and
-  # a missing one is cloned at the pinned revision below.
+  # nothing is downloaded: a missing folder is an error.
   local vendored="$ROOT/assets/craft-fonts"
   local font_dir="${CRAFT_FONTS_DIR:-}"
   if [[ -z "$font_dir" ]]; then
@@ -19,19 +19,10 @@ prepare_fonts() {
     *) font_dir="$ROOT/$font_dir" ;;
   esac
 
-  if [[ -z "${CRAFT_FONTS_DIR:-}" ]] && [[ ! -e "$font_dir" ]]; then
-    # Same revision as release.yml. Never update or reset an existing checkout.
-    local revision=b076417b5880bd4154bd22f00695b1d28c6bea83
-    echo "==> downloading craft-fonts ($revision) to $font_dir"
-    if ! git clone --no-checkout https://github.com/storytold/craft-fonts "$font_dir" ||
-       ! git -C "$font_dir" checkout --detach "$revision"; then
-      echo "error: could not prepare craft-fonts; provide a complete checkout with CRAFT_FONTS_DIR" >&2
-      return 1
-    fi
-  fi
-
   if [[ ! -f "$font_dir/fonts/manifest.txt" ]]; then
-    echo "error: missing $font_dir/fonts/manifest.txt; set CRAFT_FONTS_DIR to a complete craft-fonts checkout" >&2
+    echo "error: craft-fonts not found: $font_dir/fonts/manifest.txt is missing." >&2
+    echo "       The fonts are mirrored from local-libs into assets/craft-fonts (run sync.ps1 -Asset craft-fonts there);" >&2
+    echo "       or set CRAFT_FONTS_DIR to a complete craft-fonts folder." >&2
     return 1
   fi
   CRAFT_FONTS_DIR="$(cd "$font_dir" && pwd)" || return 1
