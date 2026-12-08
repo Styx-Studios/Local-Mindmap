@@ -543,7 +543,7 @@ fn a_widget_outside_the_map_area_does_not_mute_the_map() {
 #[test]
 fn the_shell_windows_fit_the_narrow_window() {
     for (frame_name, frame) in frames() {
-        for what in [Shell::About, Shell::Settings, Shell::Palette, Shell::Unsaved] {
+        for what in [Shell::About, Shell::Settings, Shell::Palette, Shell::Unsaved, Shell::Recover] {
             for (language, mode, theme) in [("en", ThemeMode::Dark, "dark"), ("pt-br", ThemeMode::Light, "light")] {
                 for size in [NARROW, MEDIUM] {
                     let mut app = app(frame.clone(), language, mode);
@@ -625,6 +625,7 @@ fn tab_reaches_every_control() {
         ("settings", Box::new(|app| app.show_for_test(Shell::Settings))),
         ("command palette", Box::new(|app| app.show_for_test(Shell::Palette))),
         ("unsaved changes", Box::new(|app| app.show_for_test(Shell::Unsaved))),
+        ("recover a copy", Box::new(|app| app.show_for_test(Shell::Recover))),
         ("help", editor(|e, _| e.help_open = true)),
         ("note", editor(|e, id| e.open_note(id))),
         ("move to", editor(|e, id| e.open_move_to(id))),

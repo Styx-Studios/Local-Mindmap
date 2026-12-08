@@ -15,6 +15,7 @@ mod app;
 mod automation;
 mod canvas;
 mod close;
+mod crash;
 mod doc;
 mod edit;
 mod export;
@@ -25,6 +26,7 @@ mod live;
 mod pickers;
 mod png;
 mod prefs;
+mod recovery;
 mod suite_entry;
 mod theme;
 
@@ -32,6 +34,8 @@ mod theme;
 mod ui_guards;
 #[cfg(test)]
 mod ui_pointer_tests;
+#[cfg(test)]
+mod ui_recovery_tests;
 #[cfg(test)]
 mod ui_replace_tests;
 #[cfg(test)]
@@ -109,6 +113,11 @@ fn main() -> eframe::Result {
     // already exists at the new name leaves the old updater folder with nowhere to move — it would
     // never be migrated.
     legacy::migrate_all();
+
+    // From here on a panic leaves a record in `<config>/Local Mindmap/logs/crash.log` (after the
+    // migration, so that folder is never created under the new name before the old one moves). The
+    // unsaved map itself is kept by the recovery copy (`recovery.rs`).
+    crash::install(crash::log_dir());
 
     // Windows: the update helper is a copy of this program started with `--finish-update`. Nothing
     // else runs in that mode, and nothing at all happens off Windows.

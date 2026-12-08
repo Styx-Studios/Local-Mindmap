@@ -4,7 +4,9 @@
 //! The frame (title bar, menu strip, update prompt, file pickers) is the one the suite shares; the
 //! map itself, its editing state and its keyboard live in [`crate::edit`].
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use craft_icons::{Icon, ThemeMode};
 use craft_update::updater::{Action, Status, Updater};
@@ -15,6 +17,7 @@ use crate::edit::{self, Editor};
 use crate::i18n;
 use crate::pickers::{Picked, Pickers};
 use crate::prefs::Prefs;
+use crate::recovery::{self, Recovery};
 use crate::suite_entry::APP;
 use crate::tl;
 
@@ -51,6 +54,7 @@ pub(crate) enum Shell {
     Settings,
     Palette,
     Unsaved,
+    Recover,
 }
 
 pub struct LocalApp {
@@ -87,6 +91,13 @@ pub struct LocalApp {
     pub(crate) control: Option<crate::automation::control::Control>,
     /// The automation roots given with `--control` (none: nothing is confined).
     pub(crate) roots: Option<craft_mcp::automation::Roots>,
+    /// This window's crash-recovery copy (`recovery`). `None` when its folder could not be opened, and
+    /// in the headless tests unless a test attaches a temporary folder.
+    recovery: Option<Recovery>,
+    /// Copies left by windows that crashed, asked about one at a time at start.
+    offers: VecDeque<recovery::Found>,
+    /// A copy that could not be written was reported once; it is not repeated every interval.
+    recovery_failed: bool,
 }
 
 impl LocalApp {
@@ -125,6 +136,9 @@ impl LocalApp {
             window_title: String::new(),
             control: None,
             roots: None,
+            recovery: None,
+            offers: VecDeque::new(),
+            recovery_failed: false,
         };
         app.editor.set_theme(theme);
         app.editor.mode = mode;
@@ -132,7 +146,122 @@ impl LocalApp {
         if let Some(path) = initial {
             app.open_path(path);
         }
+        app.start_recovery(recovery::default_root());
         app
+    }
+
+    /// Opens this window's recovery session in `root` and queues the copies crashed windows left.
+    fn start_recovery(&mut self, root: Option<PathBuf>) {
+        let Some(root) = root else {
+            log::warn!("recovery: no settings folder; unsaved changes are not backed up");
+            return;
+        };
+        match Recovery::start(root) {
+            Ok((recovery, scan)) => {
+                self.recovery = Some(recovery);
+                self.offers = scan.found.into();
+                if !scan.unreadable.is_empty() {
+                    let files = scan.unreadable.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
+                    self.report(i18n::tr_fmt("A recovery copy could not be read. It was kept as {file}.", &[("file", &files)]));
+                }
+            }
+            Err(e) => {
+                log::warn!("recovery: the folder could not be opened: {e}");
+                self.recovery_failed = true;
+                self.report(i18n::tr_fmt("Unsaved changes are not being backed up: {error}", &[("error", &e.to_string())]));
+            }
+        }
+    }
+
+    /// Shows `message` in the error strip, under what is already there.
+    fn report(&mut self, message: String) {
+        self.error = Some(match self.error.take() {
+            Some(earlier) => format!("{earlier}\n{message}"),
+            None => message,
+        });
+    }
+
+    /// The question about the first copy a crashed window left (drawn over everything, like the
+    /// unsaved-changes prompt, which it never shares the screen with).
+    fn recovery_prompt(&mut self, ui: &mut egui::Ui) {
+        if self.close.is_confirming() || self.replace.is_some() {
+            return;
+        }
+        let Some(found) = self.offers.front() else { return };
+        let name =
+            found.path.as_ref().and_then(|p| p.file_name()).map_or_else(|| tl!("An untitled map").to_string(), |n| n.to_string_lossy().into_owned());
+        let age = recovery::age(found.taken_at, recovery::now_secs());
+        let Some(answer) = recovery::prompt(ui, &name, &age) else { return };
+        let Some(found) = self.offers.pop_front() else { return };
+        match answer {
+            recovery::Answer::Recover => self.recover(found),
+            recovery::Answer::Discard => {
+                if let Some(store) = &mut self.recovery
+                    && let Err(e) = store.discard(&found.id)
+                {
+                    log::warn!("recovery: copy {} could not be deleted: {e}", found.id);
+                    self.report(i18n::tr_fmt("the recovery copy could not be deleted: {error}", &[("error", &e.to_string())]));
+                }
+            }
+            recovery::Answer::Later => {
+                if let Some(store) = &mut self.recovery {
+                    store.release(&found.id);
+                }
+            }
+        }
+    }
+
+    /// Opens a crashed window's copy as this window's map: unsaved, with the file it came from. This
+    /// window's own copy is written before the old one is deleted, so the map is never without one.
+    fn recover(&mut self, found: recovery::Found) {
+        self.editor.replace(Document { map: found.map, path: found.path, dirty: true });
+        self.pending = None;
+        let Some(store) = &mut self.recovery else {
+            self.offers.clear();
+            return;
+        };
+        let written = store.write_now(&self.editor.doc, Instant::now());
+        match &written {
+            Ok(()) => {
+                if let Err(e) = store.discard(&found.id) {
+                    log::warn!("recovery: the recovered copy {} could not be deleted: {e}", found.id);
+                }
+            }
+            Err(e) => {
+                // The old copy stays: it is the only one on disk.
+                log::warn!("recovery: the recovered map could not be copied: {e}");
+                store.release(&found.id);
+            }
+        }
+        // One map per window, and this one is unsaved now: the other copies wait for the next start.
+        for rest in self.offers.drain(..) {
+            store.release(&rest.id);
+        }
+        if let Err(e) = written {
+            self.recovery_failed = true;
+            self.report(i18n::tr_fmt("Unsaved changes are not being backed up: {error}", &[("error", &e)]));
+        }
+    }
+
+    /// Keeps this window's recovery copy in step with the map (see `recovery::Recovery::tick`).
+    fn keep_recovery_copy(&mut self, ctx: &egui::Context) {
+        let Some(store) = &mut self.recovery else { return };
+        match store.tick(&self.editor.doc, Instant::now()) {
+            Ok(wake) => {
+                self.recovery_failed = false;
+                if let Some(wake) = wake {
+                    ctx.request_repaint_after(wake);
+                }
+            }
+            Err(e) => {
+                log::warn!("recovery: the copy could not be kept: {e}");
+                ctx.request_repaint_after(recovery::INTERVAL);
+                if !self.recovery_failed {
+                    self.recovery_failed = true;
+                    self.report(i18n::tr_fmt("Unsaved changes are not being backed up: {error}", &[("error", &e)]));
+                }
+            }
+        }
     }
 
     /// The palette the current mode shows right now (Automatic: dark when the OS is dark or says nothing).
@@ -814,6 +943,11 @@ impl eframe::App for LocalApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
     }
+
+    /// The window is going away normally (a clean map, or "Don't save"): no recovery copy stays.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.shutdown_recovery();
+    }
 }
 
 impl LocalApp {
@@ -843,6 +977,9 @@ impl LocalApp {
             window_title: String::new(),
             control: None,
             roots: None,
+            recovery: None,
+            offers: VecDeque::new(),
+            recovery_failed: false,
         }
     }
 
@@ -857,6 +994,33 @@ impl LocalApp {
                 self.editor.doc.dirty = true;
                 self.request_close(&egui::Context::default());
             }
+            // A copy offered without a folder behind it: the dialog only.
+            Shell::Recover => {
+                let mut map = self.editor.doc.map.clone();
+                map.title = "Recovered".into();
+                self.offers.push_back(recovery::Found {
+                    id: "test".into(),
+                    path: Some("C:\\Users\\qa\\Documentos\\mapas\\protocolo-de-sepse-hospital-universitario.tmind".into()),
+                    taken_at: recovery::now_secs().saturating_sub(600),
+                    map,
+                });
+            }
+        }
+    }
+
+    /// Points the recovery folder of a test window at `root` and looks for copies there, as the
+    /// window does at start with the user's folder.
+    #[cfg(test)]
+    pub(crate) fn attach_recovery_for_test(&mut self, root: PathBuf) {
+        self.start_recovery(Some(root));
+    }
+
+    /// The window closed normally: its recovery copy (if any) and its session go.
+    pub(crate) fn shutdown_recovery(&mut self) {
+        if let Some(store) = self.recovery.take()
+            && let Err(e) = store.close()
+        {
+            log::warn!("recovery: the session could not be closed: {e}");
         }
     }
 
@@ -970,6 +1134,7 @@ impl LocalApp {
             || self.about_open
             || self.close.is_confirming()
             || self.replace.is_some()
+            || !self.offers.is_empty()
             || self.updater.prompt_open();
         egui::CentralPanel::default_margins().show(ui, |ui| self.page(ui));
 
@@ -995,6 +1160,9 @@ impl LocalApp {
         // The unsaved-changes modal is the last thing drawn, so it sits above everything.
         self.close_prompt(ui);
         self.replace_prompt(ui);
+        self.recovery_prompt(ui);
+        // After everything that can edit, save or replace the map this frame.
+        self.keep_recovery_copy(ui.ctx());
     }
 }
 

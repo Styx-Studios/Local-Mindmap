@@ -165,3 +165,15 @@
 	Select a card first.	Selecione um cartão antes.
 	Close Settings, About and the command palette	Fechar Configurações, Sobre e a paleta de comandos
 	The map only receives the keys while nothing open over it has them: click a card to give them back to the map.	O mapa só recebe as teclas enquanto nada aberto sobre ele as tem: clique num cartão para devolvê-las ao mapa.
+	{app} closed unexpectedly.	O {app} fechou inesperadamente.
+	Recover the unsaved map {name}?	Recuperar o mapa não salvo {name}?
+	The copy was taken {time}.	A cópia foi feita {time}.
+	less than a minute ago	há menos de um minuto
+	{n} min ago	há {n} min
+	{n} h ago	há {n} h
+	{n} days ago	há {n} dias
+	Recover	Recuperar
+	Discard	Descartar
+	A recovery copy could not be read. It was kept as {file}.	Uma cópia de recuperação não pôde ser lida. Ela foi mantida como {file}.
+	the recovery copy could not be deleted: {error}	a cópia de recuperação não pôde ser excluída: {error}
+	Unsaved changes are not being backed up: {error}	As alterações não salvas não estão sendo copiadas: {error}
