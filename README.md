@@ -55,6 +55,15 @@ intact, and fields this build does not know are written back untouched. The dial
   Japanese; the language follows the system unless you pick one.
 - Opening a map by the file association, a path on the command line or a file dropped on the window; closing a
   window with unsaved changes asks to save first.
+- Crash recovery: while a map has unsaved changes, the app keeps a copy of it in its own folder
+  (`%APPDATA%\Local Mindmap\recovery` on Windows, `~/.config/Local Mindmap/recovery` on Linux), never next to
+  your file or over it. The first change is copied at once, later ones at most every 30 seconds. If the app
+  closes unexpectedly, the next start offers the map back (Recover opens it unsaved, with its original file, so
+  `Ctrl+S` saves where it was; Discard deletes the copy; `Esc` asks again at the next start). Saving, "Don't
+  save" and a normal close remove the copy. The copies of another window that is still running are left alone.
+  A copy that cannot be read is reported and kept beside the others as `*.recovery.unreadable`, never deleted.
+- A crash leaves a record (time, version, the error and a backtrace) in `crash.log`, in the `logs` folder next to
+  `recovery`. It stays on your computer; attach it to an issue if you report the crash.
 
 ### Keyboard only and screen readers
 
@@ -77,7 +86,7 @@ What is weak or missing is in the [roadmap](ROADMAP.md).
   OpenCode Zen or Go) with your key, which the operating system's keychain holds, or any OpenAI-compatible
   base URL, which is how a local server such as Ollama or llama.cpp fits in (a base URL on this computer needs
   no key). Only what you send goes to that provider. No model ships with the app.
-- No account, analytics or crash reporting.
+- No account, analytics or crash reporting: the crash log and the recovery copies stay on your computer.
 
 ## Download
 

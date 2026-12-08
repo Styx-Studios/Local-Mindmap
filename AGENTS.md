@@ -59,7 +59,8 @@ changing anything:** the rules below are the summary, not the whole.
   blocks them), `unsafe` forbidden. Every input (path, file, argument) is hostile until proven
   otherwise.
 - **The map belongs to the user:** no field lost in the `.tmind` round-trip, no non-atomic
-  write. Proprietary format? Only `.tmind`, which is open and existed before this app.
+  write. Recovery copies live in the app's folder, never next to or over the user's file; tests point
+  them at a temp dir (`attach_recovery_for_test` or `LOCALMINDMAP_RECOVERY_DIR`), never at the real folder. Proprietary format? Only `.tmind`, which is open and existed before this app.
 - **Disk:** on the maintainer's workstation the `target/` policy of `dev-notes` (`MEMORY.md` §4) applies; elsewhere, `cargo clean` when done.
 
 ## Structure
@@ -69,7 +70,11 @@ changing anything:** the rules below are the summary, not the whole.
   keyboard and undo), `ai.rs` (the 5 actions, the chat and the status/error strip, drawn before the canvas;
   the chat and the connections form are the suite's `craft-ai-ui`, and the map goes as the panel's
   context), `close.rs` (save-before-close: the close state machine and the
-  Save/Don't save/Cancel modal), `export.rs`
+  Save/Don't save/Cancel modal), `recovery/` (crash recovery: `store.rs` is the folder of copies, one
+  session per running window told apart by an exclusive lock on `<id>.lock`, atomic writes, unreadable copies
+  renamed to `*.recovery.unreadable`; `mod.rs` the cadence and `default_root`, the one place that reads
+  `LOCALMINDMAP_RECOVERY_DIR`; `prompt.rs` the Recover/Discard modal), `crash.rs` (the panic hook that appends to
+  `logs/crash.log`), `export.rs`
   (Markdown/HTML/SVG), `png.rs` (the PNG through epaint's tessellation), `theme.rs` (the 7 themes, with the
   craft light one), `doc.rs` (the open map and the file), `prefs.rs` (language and theme), `legacy.rs` (the
   "Local Mind" names: prefs/data/cache/portable folders and keyring keys that the migration

@@ -16,6 +16,10 @@ changed in each version.
   OpenCode Zen and Go, plus Custom for any OpenAI-compatible URL.
 - **No hand-off to a running window.** The app has no single-instance mechanism: opening a map from the file
   manager is a new launch, not a message to a window already open.
+- **One recovered map per start.** When several windows crashed together, their recovery copies are offered one
+  after the other until one is recovered; the others wait for the next start (one map per window).
+- **No general log file.** A crash leaves `crash.log`, but warnings (a recovery copy that could not be written, a
+  preference file that could not be read) go nowhere unless they reach the window.
 - **A very large map** is refused as a single PNG export (the image is capped at 64 million pixels).
 
 ## Planned
