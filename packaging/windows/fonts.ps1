@@ -10,19 +10,10 @@ function Initialize-CraftFonts([string] $WorkspaceRoot) {
   }
   if (-not [IO.Path]::IsPathRooted($fontDir)) { $fontDir = Join-Path $WorkspaceRoot $fontDir }
 
-  if (-not $env:CRAFT_FONTS_DIR -and -not (Test-Path -LiteralPath $fontDir)) {
-    # Same revision as release.yml and packaging/fonts.sh. Existing checkouts stay untouched.
-    $revision = 'b076417b5880bd4154bd22f00695b1d28c6bea83'
-    Write-Output "==> downloading craft-fonts ($revision) to $fontDir"
-    & git clone --no-checkout https://github.com/storytold/craft-fonts $fontDir
-    if ($LASTEXITCODE -ne 0) { throw 'Could not download craft-fonts; provide a complete checkout with CRAFT_FONTS_DIR' }
-    & git -C $fontDir checkout --detach $revision
-    if ($LASTEXITCODE -ne 0) { throw 'Could not check out craft-fonts; provide a complete checkout with CRAFT_FONTS_DIR' }
-  }
-
+  # Nothing is downloaded: a missing folder is an error.
   $manifest = Join-Path $fontDir 'fonts/manifest.txt'
   if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
-    throw "Missing $manifest; set CRAFT_FONTS_DIR to a complete craft-fonts checkout"
+    throw "craft-fonts not found: $manifest is missing. The fonts are mirrored from local-libs into assets/craft-fonts (run sync.ps1 -Asset craft-fonts there); or set CRAFT_FONTS_DIR to a complete craft-fonts folder."
   }
   $env:CRAFT_FONTS_DIR = (Resolve-Path -LiteralPath $fontDir).Path
   $env:CRAFT_FONTS_REQUIRED = '1'
