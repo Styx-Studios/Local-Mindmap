@@ -1,7 +1,8 @@
 # Differences from the local-app-template workflows (ci.yml, release.yml) that this app keeps on purpose.
 # Checked by check-workflows.py (dev-notes, Styx-Studios-Crates/scripts): any other difference is an error.
 # Change a workflow -> run `check-workflows.py --write <app>` and give every new block its reason.
-# "subst" lines rename the template's placeholders; each "@@ file | reason" block is one diff hunk
+# "subst" lines rename the template's placeholders; "extra path | reason" lists the workflows and composite
+# actions the template does not have; each "@@ file | reason" block is one diff hunk
 # ("-" template, "+" this app, " " context).
 
 subst com.localapp.app => com.localmind.app
