@@ -285,10 +285,10 @@ fn copy_legacy_keys() {
 /// [`copy_legacy_keys`] with the marker, the connections and the keychain passed in (so the one-shot
 /// rule can be tested on a temporary folder).
 ///
-/// The marker, not an empty entry, decides whether the copy already happened: the app writes `""`
-/// when the user saves a connection that needs no key (a local provider), so an empty entry is a
-/// decision, and copying the old key over it would send that provider's key as
-/// `Authorization: Bearer` to the new base URL.
+/// The marker, not an empty entry, decides whether the copy already happened: saving a connection
+/// without a key for another destination removes the keychain entry (`clear_key`; for the same
+/// destination the saved key is kept), so a missing entry can be a decision, and copying the old
+/// key over it would send that provider's key as `Authorization: Bearer` to the new base URL.
 ///
 /// The mark is written on the **first attempt**, whether it worked or not. A key the keychain
 /// refused (or a connections list that was empty at that moment) costs the user one paste;
