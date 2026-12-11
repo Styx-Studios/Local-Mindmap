@@ -646,7 +646,8 @@ pub fn chat_panel(ui: &mut egui::Ui, editor: &mut Editor) {
         // The suite's panel keeps one button for the last answer; the map takes it as a branch by
         // default, and this row offers the single-node form beside it.
         if let Some(note) = editor.ai.chat_note {
-            let color = if matches!(note, ChatNote::Added(_)) { ui.visuals().weak_text_color() } else { ui.visuals().warn_fg_color };
+            // Only a button that did nothing is a warning; the line after every answer is plain information.
+            let color = if matches!(note, ChatNote::NothingAdded) { ui.visuals().warn_fg_color } else { ui.visuals().weak_text_color() };
             ui.label(egui::RichText::new(note.text()).color(color));
         }
         if editor.ai.panel.last_answer().is_some()
