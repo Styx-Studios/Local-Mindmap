@@ -81,7 +81,7 @@ changing anything:** the rules below are the summary, not the whole.
   brings over once, without overwriting or deleting; and the new env vars with fallback to the old ones), `i18n.rs`,
   `pickers.rs`, `fonts.rs`, `suite_entry.rs`, `build.rs`
 - `crates/localmindmap-ai` — localized prompts (an action's prompt is in the language of the request's
-  own text, `lang.rs`, the interface's only as the fallback), the tolerant JSON extractor, the 5 actions + the chat, the
+  own text, `lang.rs`; when it cannot tell, the interface's prompts ask the model to follow the text), the tolerant JSON extractor, the 5 actions + the chat, the
   `outline` (the map as chat context, with a budget) and the `Backend` (the seam for the network; the
   unit tests use a mock, the e2e in `tests/sse_e2e.rs` starts an SSE server on `127.0.0.1` and
   `tests/real_e2e.rs` (ignored) talks to a real provider through `ai-test.env`)

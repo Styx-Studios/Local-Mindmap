@@ -48,7 +48,8 @@ intact, and fields this build does not know are written back untouched. The dial
   card, expand it deep, explain it, or rewrite it with an instruction (four presets or your own); and a chat
   that reads the map as context and inserts an answer as a node or as a branch. `Ctrl+Enter` expands the
   selected card. Each action is one undo step. The content comes back in the language you wrote the topic
-  (or the map) in, and in the interface language when that is not clear.
+  (or the map) in; when the app cannot tell, the model is asked to follow the text, with the interface
+  language as the tie-break.
 - A command palette (`Ctrl+K`) with every menu command, the same commands on the command line
   (`localmindmap commands`, `localmindmap run --script job.json`), and an MCP server (`localmindmap mcp`) so
   an AI agent can drive the app.

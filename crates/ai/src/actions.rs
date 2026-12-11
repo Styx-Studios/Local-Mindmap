@@ -60,8 +60,12 @@ pub enum Outcome {
 /// the language of what the user gave the request (the topic, or the map around the node), so the
 /// model answers in it - see [`request_lang`].
 pub fn messages(map: &MindMap, request: &Request, ui_lang: &str) -> Result<Vec<Msg>, String> {
-    let prompts = for_lang(request_lang(map, request).unwrap_or(ui_lang));
-    let system = Msg::System(fill(prompts.system, &[("answer_in", prompts.answer_in)]));
+    let detected = request_lang(map, request);
+    let prompts = for_lang(detected.unwrap_or(ui_lang));
+    // A language the app recognized is named outright; otherwise the model follows the text, with
+    // the interface language only as the tie-break (never a fixed language over a French topic).
+    let answer_in = if detected.is_some() { prompts.answer_in } else { prompts.answer_follow_content };
+    let system = Msg::System(fill(prompts.system, &[("answer_in", answer_in)]));
     let user = match request {
         Request::GenerateMap { topic, depth, breadth } => {
             let topic = topic.trim();
@@ -393,15 +397,33 @@ mod tests {
         assert!(user.contains("Create a mind map"), "{user}");
     }
 
-    /// A topic that says nothing about its language (one word, a name) keeps the interface's.
+    /// A topic that says nothing about its language (one word, a name) is written in the
+    /// interface's prompts, which ask the model to follow the topic and only fall back to the
+    /// interface language: no fixed language over a topic the app could not place.
     #[test]
-    fn an_ambiguous_topic_keeps_the_interface_language() {
+    fn an_ambiguous_topic_follows_the_topic_with_the_interface_as_tie_break() {
         let map = map();
-        for (ui, expected) in [("pt-br", "português"), ("es", "español"), ("en", "English")] {
+        for ui in ["pt-br", "es", "en", "ja"] {
             let request = Request::GenerateMap { topic: "Sepse".into(), depth: 2, breadth: 3 };
             let (system, _) = system_and_user(&messages(&map, &request, ui).expect("messages"));
-            assert!(system.contains(expected), "{ui}: {system}");
+            assert!(system.contains(for_lang(ui).answer_follow_content), "{ui}: {system}");
+            let rest = system.replace(for_lang(ui).answer_follow_content, "");
+            assert!(!rest.contains(for_lang(ui).answer_in), "{ui}: no fixed language: {system}");
         }
+    }
+
+    /// A topic in a language with no prompts (French) is not answered in a fixed English, and a
+    /// topic the app recognizes keeps the explicit instruction.
+    #[test]
+    fn a_french_topic_is_not_forced_into_the_interface_language() {
+        let map = map();
+        let french = Request::GenerateMap { topic: "Budget mensuel de la famille avec les dépenses et les revenus".into(), depth: 2, breadth: 3 };
+        let (system, _) = system_and_user(&messages(&map, &french, "en").expect("messages"));
+        assert!(!system.contains("Answer in English."), "{system}");
+        assert!(system.contains("the language the topic or the map is written in"), "{system}");
+        let english = Request::GenerateMap { topic: "A plan for the week".into(), depth: 2, breadth: 3 };
+        let (system, _) = system_and_user(&messages(&map, &english, "pt-br").expect("messages"));
+        assert!(system.contains("Answer in English."), "{system}");
     }
 
     /// The node actions follow the language of the map they work on. A rewrite keeps the language

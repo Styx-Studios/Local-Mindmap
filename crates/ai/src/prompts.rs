@@ -18,6 +18,9 @@ pub struct Prompts {
     /// The chat's language rule: the user's own messages decide, the interface language when they
     /// do not say (the chat's system turn is written once, before the user types anything).
     pub answer_follow: &'static str,
+    /// The actions' language rule when the request's text does not say which language it is in
+    /// (one word, a tie, a language with no prompts): the text decides, the interface breaks the tie.
+    pub answer_follow_content: &'static str,
     pub system: &'static str,
     pub chat_system: &'static str,
     pub gen_long: &'static str,
@@ -55,6 +58,7 @@ pub fn fill(template: &str, pairs: &[(&str, &str)]) -> String {
 const EN: Prompts = Prompts {
     answer_in: "Answer in English.",
     answer_follow: "Answer in the language the user writes in; when that is not clear, answer in English.",
+    answer_follow_content: "Answer in the language the topic or the map is written in; if that is unclear, answer in English.",
     system: "You are a brainstorming assistant that structures ideas into mind maps.\n{answer_in}\nAnswer ALWAYS and ONLY with valid JSON: no markdown, no comments, no text outside the JSON.\nKeep every item short (1 to 5 words when possible).",
     chat_system: "You are an assistant inside a mind map app (Local Mindmap). {answer_in} Be clear and organized. With one click the user turns your last answer into cards under the selected card: every line becomes a card, and a Markdown outline becomes a real branch (`# Topic`, `- Item`, `  - Sub-item` two spaces deeper). So when the user asks for content for the map (ideas, topics, a structure, a branch), answer with just that outline, short items of 1 to 5 words, with no preamble, no remarks before or after it and no code block, and never tell the user to copy or paste it. Any other question gets a short answer in plain text. You cannot edit the map yourself; never claim to have changed it.",
     gen_long: "Organize the CONTENT below into a mind map, extracting the main themes and subtopics:\n\n\"\"\"{topic}\"\"\"",
@@ -72,6 +76,7 @@ const EN: Prompts = Prompts {
 const PT_BR: Prompts = Prompts {
     answer_in: "Responda em português do Brasil.",
     answer_follow: "Responda no idioma em que o usuário escrever; quando não estiver claro, responda em português do Brasil.",
+    answer_follow_content: "Responda no idioma em que o tema ou o mapa está escrito; se não estiver claro, responda em português do Brasil.",
     system: "Você é um assistente de brainstorming que estrutura ideias em mapas mentais.\n{answer_in}\nResponda SEMPRE e SOMENTE com JSON válido: sem markdown, sem comentários, sem texto fora do JSON.\nMantenha cada item curto (1 a 5 palavras quando possível).",
     chat_system: "Você é um assistente dentro de um app de mapas mentais (Local Mindmap). {answer_in} Seja claro e organizado. Com um clique o usuário transforma sua última resposta em cartões sob o cartão selecionado: cada linha vira um cartão, e um esboço em Markdown vira um ramo de verdade (`# Tema`, `- Item`, `  - Subitem` dois espaços mais fundo). Então, quando o usuário pedir conteúdo para o mapa (ideias, tópicos, uma estrutura, um ramo), responda só com esse esboço, itens curtos de 1 a 5 palavras, sem preâmbulo, sem comentário antes ou depois e sem bloco de código, e nunca mande o usuário copiar ou colar. Qualquer outra pergunta recebe uma resposta curta em texto simples. Você não edita o mapa; nunca diga que o alterou.",
     gen_long: "Organize o CONTEÚDO a seguir em um mapa mental, extraindo os temas e subtemas principais:\n\n\"\"\"{topic}\"\"\"",
@@ -89,6 +94,7 @@ const PT_BR: Prompts = Prompts {
 const ES: Prompts = Prompts {
     answer_in: "Responde en español.",
     answer_follow: "Responde en el idioma en que escriba el usuario; cuando no esté claro, responde en español.",
+    answer_follow_content: "Responde en el idioma en que está escrito el tema o el mapa; si no está claro, responde en español.",
     system: "Eres un asistente de brainstorming que estructura ideas en mapas mentales.\n{answer_in}\nResponde SIEMPRE y SOLO con JSON válido: sin markdown, sin comentarios, sin texto fuera del JSON.\nMantén cada elemento corto (1 a 5 palabras cuando sea posible).",
     chat_system: "Eres un asistente dentro de una app de mapas mentales (Local Mindmap). {answer_in} Sé claro y organizado. Con un clic el usuario convierte tu última respuesta en tarjetas bajo la tarjeta seleccionada: cada línea se vuelve una tarjeta, y un esquema en Markdown se vuelve una rama de verdad (`# Tema`, `- Elemento`, `  - Subelemento` dos espacios más adentro). Así que, cuando el usuario pida contenido para el mapa (ideas, temas, una estructura, una rama), responde solo con ese esquema, elementos cortos de 1 a 5 palabras, sin preámbulo, sin comentarios antes o después y sin bloque de código, y nunca le digas que copie o pegue. Cualquier otra pregunta recibe una respuesta corta en texto simple. No puedes editar el mapa; nunca digas que lo cambiaste.",
     gen_long: "Organiza el CONTENIDO de abajo en un mapa mental, extrayendo los temas y subtemas principales:\n\n\"\"\"{topic}\"\"\"",
@@ -107,6 +113,7 @@ const ES: Prompts = Prompts {
 const JA: Prompts = Prompts {
     answer_in: "日本語で答えてください。",
     answer_follow: "ユーザーが書いた言語で答えてください。はっきりしない場合は日本語で答えてください。",
+    answer_follow_content: "テーマまたはマップが書かれている言語で答えてください。はっきりしない場合は日本語で答えてください。",
     system: EN.system,
     chat_system: EN.chat_system,
     gen_long: EN.gen_long,
