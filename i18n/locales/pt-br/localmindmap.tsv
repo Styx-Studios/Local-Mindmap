@@ -177,3 +177,7 @@
 	A recovery copy could not be read. It was kept as {file}.	Uma cópia de recuperação não pôde ser lida. Ela foi mantida como {file}.
 	the recovery copy could not be deleted: {error}	a cópia de recuperação não pôde ser excluída: {error}
 	Unsaved changes are not being backed up: {error}	As alterações não salvas não estão sendo copiadas: {error}
+	Nothing was changed in the map: the chat cannot edit it. To add this answer, use As a branch or Add the last answer as a node.	Nada foi alterado no mapa: o chat não pode editá-lo. Para adicionar esta resposta, use Como ramo ou Adicionar a última resposta como nó.
+	Cards added to the map: {count}.	Cartões adicionados ao mapa: {count}.
+	Nothing was changed: there was nothing to add.	Nada foi alterado: não havia nada para adicionar.
+	Nothing was changed: the card this answer was for is gone, or already says it.	Nada foi alterado: o cartão desta resposta não existe mais, ou já diz isso.

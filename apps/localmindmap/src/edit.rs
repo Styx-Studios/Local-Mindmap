@@ -1201,38 +1201,51 @@ impl Editor {
         self.editing = None;
     }
 
-    /// Adds nodes under `parent` (one undo step).
-    pub(crate) fn add_ai_nodes(&mut self, parent: &str, nodes: Vec<localmindmap_model::MindNode>) {
+    /// Adds nodes under `parent` (one undo step). False, and nothing changes, when there are no
+    /// nodes or `parent` is gone (deleted while the model was answering).
+    pub(crate) fn add_ai_nodes(&mut self, parent: &str, nodes: Vec<localmindmap_model::MindNode>) -> bool {
+        if nodes.is_empty() || self.doc.map.node(parent).is_none() {
+            return false;
+        }
         let parent = parent.to_string();
         let inserted = nodes.first().map(|node| node.id.clone());
-        if self.edit(|map| {
-            map.add_nodes(nodes.clone(), Some(&parent));
+        let changed = self.edit(|map| {
+            map.add_nodes(nodes, Some(&parent));
             true
-        }) && let Some(id) = inserted
-        {
+        });
+        if changed && let Some(id) = inserted {
             self.selected = Some(id);
         }
+        changed
     }
 
-    /// Adds one child with a text (the explanation), one undo step.
-    pub(crate) fn add_ai_child(&mut self, parent: &str, text: &str) {
+    /// Adds one child with a text (the explanation), one undo step. False when `parent` is gone.
+    pub(crate) fn add_ai_child(&mut self, parent: &str, text: &str) -> bool {
+        if self.doc.map.node(parent).is_none() {
+            return false;
+        }
         let mut created = None;
         let parent_owned = parent.to_string();
         let text = text.to_string();
-        if self.edit(|map| {
+        let changed = self.edit(|map| {
             created = Some(map.add_child(&parent_owned, text.clone(), None));
             true
-        }) && let Some(id) = created
-        {
+        });
+        if changed && let Some(id) = created {
             self.selected = Some(id);
         }
+        changed
     }
 
-    /// Rewrites one node's text (one undo step).
-    pub(crate) fn apply_ai_text(&mut self, node: &str, text: &str) {
+    /// Rewrites one node's text (one undo step). False when the node is gone or the text is the
+    /// same.
+    pub(crate) fn apply_ai_text(&mut self, node: &str, text: &str) -> bool {
+        if self.doc.map.node(node).is_some_and(|n| n.text == text.trim()) {
+            return false;
+        }
         let node = node.to_string();
         let text = text.to_string();
-        self.edit(|map| map.set_text(&node, &text));
+        self.edit(|map| map.set_text(&node, &text))
     }
 }
 

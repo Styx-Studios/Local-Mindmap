@@ -1187,3 +1187,104 @@ fn ctrl_enter_on_the_map_still_runs_with_the_chat_open() {
     assert_eq!(children, ["Primeiro", "Segundo"]);
     assert!(harness.state().ai.chat_turns().is_empty(), "the composer's text was not sent");
 }
+
+/// A chat answer that claims an edit ("map updated") changes nothing, and the app says so under the
+/// chat; the insert button then says what it really added.
+#[test]
+fn a_chat_answer_that_claims_an_edit_gets_the_apps_nothing_changed_line() {
+    use crate::ai::ChatNote;
+    let mut harness = harness_with(ai_editor(Ok("Pronto, mapa atualizado!")));
+    harness.run_steps(3);
+    click_card(&mut harness, "h3m0d1n4");
+    let before = harness.state().doc.map.nodes.clone();
+    let ctx = harness.ctx.clone();
+    harness.state_mut().ai_ask(&ctx, "adicione um cartão Antibióticos");
+    wait_for(&mut harness, |editor| !editor.ai.busy());
+    harness.run_steps(2);
+
+    assert_eq!(harness.state().doc.map.nodes, before, "the chat changed nothing");
+    assert!(!harness.state().doc.dirty);
+    assert_eq!(harness.state().ai.chat_note, Some(ChatNote::Unchanged));
+    harness.get_by_label(&ChatNote::Unchanged.text());
+    shot(&mut harness, "ai-chat-unchanged");
+
+    harness.get_by_label("Add the last answer as a node").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().ai.chat_note, Some(ChatNote::Added(1)));
+    harness.get_by_label(&ChatNote::Added(1).text());
+    assert!(harness.query_by_label(&ChatNote::Unchanged.text()).is_none(), "the old line is gone");
+    assert_eq!(harness.state().doc.map.nodes.len(), before.len() + 1);
+}
+
+/// An insert with nothing to add says so instead of staying silent.
+#[test]
+fn an_insert_with_nothing_to_add_says_nothing_changed() {
+    use crate::ai::ChatNote;
+    let mut editor = ai_editor(Ok("x"));
+    let before = editor.doc.map.nodes.len();
+    editor.ai_insert_chat("   \n  ", false);
+    assert_eq!(editor.ai.chat_note, Some(ChatNote::NothingAdded));
+    assert_eq!(editor.doc.map.nodes.len(), before);
+    assert!(!editor.doc.dirty);
+}
+
+/// An action whose card was deleted while the model answered adds no orphan cards and says that
+/// nothing was changed.
+#[test]
+fn an_action_whose_card_is_gone_changes_nothing_and_says_so() {
+    let mut harness = harness_with(ai_editor(Ok(r#"{"items":["Gasometria","Hemoculturas"]}"#)));
+    harness.run_steps(3);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().ai_expand(&ctx, "l4ct4t03");
+    harness.state_mut().doc.map.delete_node("l4ct4t03");
+    let before = harness.state().doc.map.nodes.len();
+    wait_for(&mut harness, |editor| !editor.ai.busy());
+    harness.run_steps(2);
+
+    let map = &harness.state().doc.map;
+    assert_eq!(map.nodes.len(), before, "no card was added");
+    assert!(!map.nodes.iter().any(|node| node.parent_id.as_deref() == Some("l4ct4t03")), "no orphan under the deleted card");
+    let error = harness.state().ai.error.clone().unwrap_or_default();
+    assert!(error.starts_with("Nothing was changed"), "{error}");
+    harness.get_by_label(&error);
+}
+
+/// A rewrite that answers the card's own text is not an edit: no undo step, and the app says so.
+#[test]
+fn a_rewrite_that_changes_nothing_says_so() {
+    let mut harness = harness_with(ai_editor(Ok(r#"{"text":"Lactato"}"#)));
+    harness.run_steps(3);
+    let text = harness.state().doc.map.node("l4ct4t03").map(|n| n.text.clone()).unwrap_or_default();
+    assert_eq!(text, "Lactato", "the fixture's text");
+    let ctx = harness.ctx.clone();
+    harness.state_mut().ai_rewrite(&ctx, "l4ct4t03", "shorter".into());
+    wait_for(&mut harness, |editor| !editor.ai.busy());
+    harness.run_steps(2);
+    assert!(!harness.state().can_undo(), "no undo step for an edit that did not happen");
+    assert!(harness.state().ai.error.as_deref().is_some_and(|e| e.starts_with("Nothing was changed")));
+}
+
+/// The chat's prompt names the buttons and menu items that do change the map, by the labels the
+/// interface shows in that language, and says the chat itself never changes it.
+#[test]
+fn the_chat_prompt_names_the_real_controls_in_every_language() {
+    let labels = ["As a branch", "Add the last answer as a node", "Generate map…", "Expand", "Expand deep", "Explain", "Rewrite…"];
+    for code in ["en", "pt-br", "es", "ja"] {
+        let rows = if code == "en" {
+            String::new()
+        } else {
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../i18n/locales/{code}/localmindmap.tsv")))
+                .expect("the catalog")
+        };
+        let shown = |source: &str| {
+            rows.lines()
+                .filter_map(|l| l.split('\t').nth(1).zip(l.split('\t').nth(2)))
+                .find(|(s, _)| *s == source)
+                .map_or(source.to_string(), |(_, t)| t.to_string())
+        };
+        let prompt = localmindmap_ai::actions::chat_system(code);
+        for label in labels {
+            assert!(prompt.contains(&format!("\"{}\"", shown(label))), "{code}: the prompt names {label:?} as {:?}", shown(label));
+        }
+    }
+}

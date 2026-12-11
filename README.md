@@ -46,8 +46,10 @@ intact, and fields this build does not know are written back untouched. The dial
   off-screen at 2×).
 - AI with your own provider: generate a map from a topic or from a text, with a depth and a breadth; expand a
   card, expand it deep, explain it, or rewrite it with an instruction (four presets or your own); and a chat
-  that reads the map as context and inserts an answer as a node or as a branch. `Ctrl+Enter` expands the
-  selected card. Each action is one undo step. The content comes back in the language you wrote the topic
+  that reads the map as context and inserts an answer as a node or as a branch. The chat itself never
+  edits the map: under each answer the app says "Nothing was changed", and the insert buttons say how many
+  cards they added; an action that ends up changing nothing (its card was deleted meanwhile) says so too.
+  `Ctrl+Enter` expands the selected card. Each action is one undo step. The content comes back in the language you wrote the topic
   (or the map) in; when the app cannot tell, the model is asked to follow the text, with the interface
   language as the tie-break.
 - A command palette (`Ctrl+K`) with every menu command, the same commands on the command line

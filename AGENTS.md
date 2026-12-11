@@ -69,7 +69,8 @@ changing anything:** the rules below are the summary, not the whole.
   root), `edit.rs` (selection, inline text, card menu, note, "Move to…" with parent/side, Help,
   keyboard and undo), `ai.rs` (the 5 actions, the chat and the status/error strip, drawn before the canvas;
   the chat and the connections form are the suite's `craft-ai-ui`, and the map goes as the panel's
-  context), `close.rs` (save-before-close: the close state machine and the
+  context; the chat never edits the map, and `ChatNote` is the app's own line under it, "Nothing was
+  changed" after an answer and the count after an insert, so the model's prose never confirms an edit), `close.rs` (save-before-close: the close state machine and the
   Save/Don't save/Cancel modal), `recovery/` (crash recovery: `store.rs` is the folder of copies, one
   session per running window told apart by an exclusive lock on `<id>.lock`, atomic writes, unreadable copies
   renamed to `*.recovery.unreadable`; `mod.rs` the cadence and `default_root`, the one place that reads

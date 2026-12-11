@@ -10,6 +10,10 @@
 //! its outline travels as the panel's context, so the model can answer about the map the user is
 //! looking at instead of talking in the abstract.
 //!
+//! The chat only answers: it never changes the map. Whether the map changed is said by the app
+//! ([`ChatNote`]), never by the model's prose: every chat answer is followed by the app's "Nothing
+//! was changed" line, and the insert buttons say what they added.
+//!
 //! No test opens a socket: [`Ai::backend`] is a trait object, and the UI tests inject a mock. The
 //! keychain is only touched by the connection form.
 
@@ -58,6 +62,30 @@ struct Running {
     started: std::time::Instant,
 }
 
+/// The app's own line under the chat, about the map: what the last answer or insert did to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatNote {
+    /// An answer arrived: the chat does not edit the map, whatever the answer says.
+    Unchanged,
+    /// An insert button added this many cards.
+    Added(usize),
+    /// An insert button found nothing to add (or the card to add under is gone).
+    NothingAdded,
+}
+
+impl ChatNote {
+    pub fn text(self) -> String {
+        match self {
+            Self::Unchanged => crate::tl!(
+                "Nothing was changed in the map: the chat cannot edit it. To add this answer, use As a branch or Add the last answer as a node."
+            )
+            .to_string(),
+            Self::Added(count) => crate::i18n::tr_fmt(crate::tl!("Cards added to the map: {count}."), &[("count", &count.to_string())]),
+            Self::NothingAdded => crate::tl!("Nothing was changed: there was nothing to add.").to_string(),
+        }
+    }
+}
+
 /// One model list fetch.
 struct Fetching {
     rx: Receiver<Result<Vec<String>, String>>,
@@ -93,6 +121,8 @@ pub struct Ai {
     pub rewrite: Option<(String, String)>,
     /// The last error, shown in the banner.
     pub error: Option<String>,
+    /// The app's line about the map under the chat; cleared by the next question.
+    pub chat_note: Option<ChatNote>,
 }
 
 impl Ai {
@@ -118,6 +148,7 @@ impl Ai {
             generate_color: true,
             rewrite: None,
             error: None,
+            chat_note: None,
         }
     }
 
@@ -287,6 +318,7 @@ impl Editor {
             return;
         }
         let Some(lines) = self.ai.panel.take_request() else { return };
+        self.ai.chat_note = None;
         if self.ai.connection().is_none() {
             // The typed question stays in the panel, with the reason and Retry beside it.
             self.ai.panel.finish(Err(crate::tl!("No AI connection yet. Open AI > Connections… and add one.").to_string()));
@@ -397,7 +429,10 @@ impl Editor {
     fn ai_finish_if_done(&mut self, result: Result<String, String>, request: Option<Request>) {
         let Some(running) = self.ai.running.take() else { return };
         if request.is_none() {
-            // The chat: the answer is a bubble, not nodes.
+            // The chat: the answer is a bubble, not nodes, and the app says so, whatever it claims.
+            if result.is_ok() {
+                self.ai.chat_note = Some(ChatNote::Unchanged);
+            }
             self.ai.panel.finish(result);
             return;
         }
@@ -419,40 +454,53 @@ impl Editor {
     }
 
     fn apply_ai_outcome(&mut self, request: &Request, outcome: localmindmap_ai::Outcome) {
-        match outcome {
-            localmindmap_ai::Outcome::NewMap { title, nodes } => self.replace_map(title, nodes, self.ai.generate_color),
+        let changed = match outcome {
+            localmindmap_ai::Outcome::NewMap { title, nodes } => {
+                self.replace_map(title, nodes, self.ai.generate_color);
+                true
+            }
             localmindmap_ai::Outcome::Nodes { parent, nodes } => self.add_ai_nodes(&parent, nodes),
             localmindmap_ai::Outcome::Text(text) => match request {
                 Request::Explain { node } => {
                     let node = node.clone();
-                    self.add_ai_child(&node, &text);
+                    self.add_ai_child(&node, &text)
                 }
                 Request::Rephrase { node, .. } => {
                     let node = node.clone();
-                    self.apply_ai_text(&node, &text);
+                    self.apply_ai_text(&node, &text)
                 }
-                _ => self.ai.error = Some("the model answered a text for a request that expected nodes".to_string()),
+                _ => {
+                    self.ai.error = Some("the model answered a text for a request that expected nodes".to_string());
+                    return;
+                }
             },
+        };
+        if !changed {
+            // The card was deleted while the model answered, or the answer is what it already says.
+            self.ai.error = Some(crate::tl!("Nothing was changed: the card this answer was for is gone, or already says it.").to_string());
         }
     }
 
-    /// Inserts an answer in the chat as one node, or as a subtree parsed from the outline.
+    /// Inserts an answer in the chat as one node, or as a subtree parsed from the outline, and says
+    /// under the chat what it added (or that it added nothing).
     pub fn ai_insert_chat(&mut self, text: &str, as_branch: bool) {
-        let Some(parent) = self.selected.clone().or_else(|| self.doc.root_id()) else { return };
+        let added = self.insert_chat_answer(text, as_branch);
+        self.ai.chat_note = Some(if added == 0 { ChatNote::NothingAdded } else { ChatNote::Added(added) });
+    }
+
+    /// The cards an insert added: 0 when the text has none or there is no card to add under.
+    fn insert_chat_answer(&mut self, text: &str, as_branch: bool) -> usize {
+        let Some(parent) = self.selected.clone().or_else(|| self.doc.root_id()) else { return 0 };
         if as_branch {
             let nodes = actions::parse_outline(text, &parent);
-            if nodes.is_empty() {
-                self.ai_insert_chat(text, false);
-            } else {
-                self.add_ai_nodes(&parent, nodes);
-            }
-        } else {
-            let label: String = text.lines().next().unwrap_or(text).chars().take(120).collect();
-            let label = label.trim().to_string();
-            if !label.is_empty() {
-                self.add_ai_child(&parent, &label);
+            if !nodes.is_empty() {
+                let count = nodes.len();
+                return if self.add_ai_nodes(&parent, nodes) { count } else { 0 };
             }
         }
+        let label: String = text.lines().next().unwrap_or(text).chars().take(120).collect();
+        let label = label.trim().to_string();
+        usize::from(!label.is_empty() && self.add_ai_child(&parent, &label))
     }
 
     /// Polls the model fetch. Called every frame.
@@ -597,6 +645,10 @@ pub fn chat_panel(ui: &mut egui::Ui, editor: &mut Editor) {
     egui::Panel::right("ai-chat").resizable(true).default_size(360.0).max_size(560.0).show(ui, |ui| {
         // The suite's panel keeps one button for the last answer; the map takes it as a branch by
         // default, and this row offers the single-node form beside it.
+        if let Some(note) = editor.ai.chat_note {
+            let color = if matches!(note, ChatNote::Added(_)) { ui.visuals().weak_text_color() } else { ui.visuals().warn_fg_color };
+            ui.label(egui::RichText::new(note.text()).color(color));
+        }
         if editor.ai.panel.last_answer().is_some()
             && ui.small_button(crate::tl!("Add the last answer as a node")).clicked()
             && let Some(answer) = editor.ai.panel.last_answer().map(str::to_owned)
@@ -612,7 +664,10 @@ pub fn chat_panel(ui: &mut egui::Ui, editor: &mut Editor) {
                 }
             }
             ai_ui::ChatAction::Stop => editor.ai_cancel(),
-            ai_ui::ChatAction::Clear => editor.ai.panel.clear(),
+            ai_ui::ChatAction::Clear => {
+                editor.ai.panel.clear();
+                editor.ai.chat_note = None;
+            }
             ai_ui::ChatAction::Insert => {
                 if let Some(answer) = editor.ai.panel.last_answer().map(str::to_owned) {
                     editor.ai_insert_chat(&answer, true);

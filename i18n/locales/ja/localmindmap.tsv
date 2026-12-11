@@ -177,3 +177,7 @@
 	A recovery copy could not be read. It was kept as {file}.	復元用コピーを読み込めませんでした。{file} として残してあります。
 	the recovery copy could not be deleted: {error}	復元用コピーを削除できませんでした: {error}
 	Unsaved changes are not being backed up: {error}	未保存の変更をバックアップできていません: {error}
+	Nothing was changed in the map: the chat cannot edit it. To add this answer, use As a branch or Add the last answer as a node.	マップは何も変更されていません。チャットはマップを編集できません。この回答を追加するには、ブランチとして または 最後の回答をノードとして追加 を使ってください。
+	Cards added to the map: {count}.	マップに追加したカード: {count}。
+	Nothing was changed: there was nothing to add.	何も変更されていません。追加するものがありませんでした。
+	Nothing was changed: the card this answer was for is gone, or already says it.	何も変更されていません。この回答の対象のカードがもう無いか、すでに同じ内容です。
