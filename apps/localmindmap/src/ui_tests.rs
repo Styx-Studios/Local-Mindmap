@@ -814,6 +814,67 @@ fn the_chat_without_a_connection_says_why() {
     harness.get_by_label("Retry");
 }
 
+/// With no connection, the failure in the chat offers the way to the connections form, and its
+/// button opens it (the header's Settings is the other button of the same name).
+#[test]
+fn the_chat_without_a_connection_opens_the_connections_form() {
+    let mut editor = editor();
+    // Hermetic: no store, no keychain.
+    editor.ai.use_connection(None);
+    let mut harness = harness_with(editor);
+    harness.run_steps(2);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().ai_ask(&ctx, "alguém aí?");
+    harness.run_steps(3);
+    assert!(!harness.state().ai.settings_open);
+
+    let buttons: Vec<_> = harness.get_all_by_label("Settings").collect();
+    assert_eq!(buttons.len(), 2, "the header's Settings and the failure's way to the form");
+    let lowest = buttons.into_iter().max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).expect("the failure's button");
+    lowest.click();
+    harness.run_steps(2);
+    assert!(harness.state().ai.settings_open, "the failure's button opens the connections form");
+    harness.get_by_label("API key");
+}
+
+/// The app's line about the map sits under the answer it is about, inside the panel, and the next
+/// question sends the answer as the model wrote it, without the app's line.
+#[test]
+fn the_chat_note_is_under_the_answer_and_never_goes_to_the_model() {
+    use crate::ai::ChatNote;
+    let answer = "Pronto, mapa atualizado!";
+    let (editor, seen) = ai_editor_seen(answer);
+    let mut harness = harness_with(editor);
+    harness.run_steps(3);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().ai_ask(&ctx, "primeira pergunta");
+    wait_for(&mut harness, |editor| !editor.ai.busy());
+    harness.run_steps(2);
+
+    let answer_rect = harness.get_by_label(answer).rect();
+    let note_rect = harness.get_by_label(&ChatNote::Unchanged.text()).rect();
+    assert!(note_rect.min.y >= answer_rect.max.y, "the note is drawn under the answer: {note_rect:?} vs {answer_rect:?}");
+
+    harness.state_mut().ai_ask(&ctx, "segunda pergunta");
+    wait_for(&mut harness, |editor| !editor.ai.busy());
+    let seen = seen.lock().expect("the recorded request");
+    let assistant: Vec<&str> = seen
+        .iter()
+        .filter_map(|message| match message {
+            local_ai::Msg::Assistant(text) => Some(text.as_str()),
+            local_ai::Msg::System(_) | local_ai::Msg::User(_) => None,
+        })
+        .collect();
+    assert_eq!(assistant, [answer], "the earlier answer goes back as the model wrote it");
+    let note = ChatNote::Unchanged.text();
+    assert!(
+        !seen.iter().any(|message| match message {
+            local_ai::Msg::System(text) | local_ai::Msg::User(text) | local_ai::Msg::Assistant(text) => text.contains(&note),
+        }),
+        "the app's note never reaches the model"
+    );
+}
+
 /// The connections form is the suite's: the fields a provider needs, and nothing written to the
 /// keychain (the test never presses Save).
 #[test]
@@ -1204,13 +1265,13 @@ fn a_chat_answer_that_claims_an_edit_gets_the_apps_nothing_changed_line() {
 
     assert_eq!(harness.state().doc.map.nodes, before, "the chat changed nothing");
     assert!(!harness.state().doc.dirty);
-    assert_eq!(harness.state().ai.chat_note, Some(ChatNote::Unchanged));
+    assert_eq!(harness.state().ai.chat_note(), Some((ChatNote::Unchanged.text(), craft_ai_ui::NoteTone::Quiet)));
     harness.get_by_label(&ChatNote::Unchanged.text());
     shot(&mut harness, "ai-chat-unchanged");
 
     harness.get_by_label("Add the last answer as a node").click();
     harness.run_steps(2);
-    assert_eq!(harness.state().ai.chat_note, Some(ChatNote::Added(1)));
+    assert_eq!(harness.state().ai.chat_note(), Some((ChatNote::Added(1).text(), craft_ai_ui::NoteTone::Quiet)));
     harness.get_by_label(&ChatNote::Added(1).text());
     assert!(harness.query_by_label(&ChatNote::Unchanged.text()).is_none(), "the old line is gone");
     assert_eq!(harness.state().doc.map.nodes.len(), before.len() + 1);
@@ -1221,9 +1282,11 @@ fn a_chat_answer_that_claims_an_edit_gets_the_apps_nothing_changed_line() {
 fn an_insert_with_nothing_to_add_says_nothing_changed() {
     use crate::ai::ChatNote;
     let mut editor = ai_editor(Ok("x"));
+    // The insert buttons only show under an answer: the note goes under it.
+    editor.ai.push_chat_answer("   \n  .");
     let before = editor.doc.map.nodes.len();
     editor.ai_insert_chat("   \n  ", false);
-    assert_eq!(editor.ai.chat_note, Some(ChatNote::NothingAdded));
+    assert_eq!(editor.ai.chat_note(), Some((ChatNote::NothingAdded.text(), craft_ai_ui::NoteTone::Warning)));
     assert_eq!(editor.doc.map.nodes.len(), before);
     assert!(!editor.doc.dirty);
 }

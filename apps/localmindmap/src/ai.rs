@@ -11,8 +11,9 @@
 //! looking at instead of talking in the abstract.
 //!
 //! The chat only answers: it never changes the map. Whether the map changed is said by the app
-//! ([`ChatNote`]), never by the model's prose: every chat answer is followed by the app's "Nothing
-//! was changed" line, and the insert buttons say what they added.
+//! ([`ChatNote`], the panel's note under the turn), never by the model's prose: every chat answer is
+//! followed by the app's "Nothing was changed" line, and the insert buttons say what they added. The
+//! note is the panel's, kept out of what goes back to the model.
 //!
 //! No test opens a socket: [`Ai::backend`] is a trait object, and the UI tests inject a mock. The
 //! keychain is only touched by the connection form.
@@ -62,7 +63,8 @@ struct Running {
     started: std::time::Instant,
 }
 
-/// The app's own line under the chat, about the map: what the last answer or insert did to it.
+/// The app's own line under the last turn of the chat, about the map: what the last answer or
+/// insert did to it. Shown with [`ai_ui::ChatPanel::set_note`], so it never reaches the model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatNote {
     /// An answer arrived: the chat does not edit the map, whatever the answer says.
@@ -82,6 +84,14 @@ impl ChatNote {
             .to_string(),
             Self::Added(count) => crate::i18n::tr_fmt(crate::tl!("Cards added to the map: {count}."), &[("count", &count.to_string())]),
             Self::NothingAdded => crate::tl!("Nothing was changed: there was nothing to add.").to_string(),
+        }
+    }
+
+    /// Only a button that did nothing is a warning; the line after every answer is plain information.
+    pub fn tone(self) -> ai_ui::NoteTone {
+        match self {
+            Self::NothingAdded => ai_ui::NoteTone::Warning,
+            Self::Unchanged | Self::Added(_) => ai_ui::NoteTone::Quiet,
         }
     }
 }
@@ -121,8 +131,6 @@ pub struct Ai {
     pub rewrite: Option<(String, String)>,
     /// The last error, shown in the banner.
     pub error: Option<String>,
-    /// The app's line about the map under the chat; cleared by the next question.
-    pub chat_note: Option<ChatNote>,
 }
 
 impl Ai {
@@ -148,7 +156,6 @@ impl Ai {
             generate_color: true,
             rewrite: None,
             error: None,
-            chat_note: None,
         }
     }
 
@@ -190,6 +197,24 @@ impl Ai {
     #[cfg(test)]
     pub fn chat_turns(&self) -> Vec<(ai_ui::Role, String)> {
         self.panel.lines().iter().map(|line| (line.role, line.text.clone())).collect()
+    }
+
+    /// The app's note under the last turn of the chat (the tests read it).
+    #[cfg(test)]
+    pub fn chat_note(&self) -> Option<(String, ai_ui::NoteTone)> {
+        self.panel.note().map(|(text, tone)| (text.to_string(), tone))
+    }
+
+    /// Adds an answer to the chat without a request (the tests start from a finished turn).
+    #[cfg(test)]
+    pub fn push_chat_answer(&mut self, text: &str) {
+        self.panel.push_answer(text);
+    }
+
+    /// Puts the app's line about the map under the last turn of the chat.
+    fn note(&mut self, note: ChatNote) {
+        // `false` only with an empty roll: there is no answer, so nothing came from the chat to note.
+        let _under_a_turn = self.panel.set_note(note.text(), note.tone());
     }
 
     /// The answer so far, for the strip.
@@ -318,10 +343,10 @@ impl Editor {
             return;
         }
         let Some(lines) = self.ai.panel.take_request() else { return };
-        self.ai.chat_note = None;
         if self.ai.connection().is_none() {
-            // The typed question stays in the panel, with the reason and Retry beside it.
-            self.ai.panel.finish(Err(crate::tl!("No AI connection yet. Open AI > Connections… and add one.").to_string()));
+            // The typed question stays in the panel, with the reason, Retry and the way to the
+            // connections form beside it.
+            self.ai.panel.finish_unconfigured(crate::tl!("No AI connection yet. Open AI > Connections… and add one."));
             return;
         }
         let messages = lines
@@ -430,10 +455,11 @@ impl Editor {
         let Some(running) = self.ai.running.take() else { return };
         if request.is_none() {
             // The chat: the answer is a bubble, not nodes, and the app says so, whatever it claims.
-            if result.is_ok() {
-                self.ai.chat_note = Some(ChatNote::Unchanged);
-            }
+            let answered = result.is_ok();
             self.ai.panel.finish(result);
+            if answered {
+                self.ai.note(ChatNote::Unchanged);
+            }
             return;
         }
         if running.cancelled.load(Ordering::Relaxed) {
@@ -485,7 +511,7 @@ impl Editor {
     /// under the chat what it added (or that it added nothing).
     pub fn ai_insert_chat(&mut self, text: &str, as_branch: bool) {
         let added = self.insert_chat_answer(text, as_branch);
-        self.ai.chat_note = Some(if added == 0 { ChatNote::NothingAdded } else { ChatNote::Added(added) });
+        self.ai.note(if added == 0 { ChatNote::NothingAdded } else { ChatNote::Added(added) });
     }
 
     /// The cards an insert added: 0 when the text has none or there is no card to add under.
@@ -645,18 +671,13 @@ pub fn chat_panel(ui: &mut egui::Ui, editor: &mut Editor) {
     egui::Panel::right("ai-chat").resizable(true).default_size(360.0).max_size(560.0).show(ui, |ui| {
         // The suite's panel keeps one button for the last answer; the map takes it as a branch by
         // default, and this row offers the single-node form beside it.
-        if let Some(note) = editor.ai.chat_note {
-            // Only a button that did nothing is a warning; the line after every answer is plain information.
-            let color = if matches!(note, ChatNote::NothingAdded) { ui.visuals().warn_fg_color } else { ui.visuals().weak_text_color() };
-            ui.label(egui::RichText::new(note.text()).color(color));
-        }
         if editor.ai.panel.last_answer().is_some()
             && ui.small_button(crate::tl!("Add the last answer as a node")).clicked()
             && let Some(answer) = editor.ai.panel.last_answer().map(str::to_owned)
         {
             editor.ai_insert_chat(&answer, false);
         }
-        match editor.ai.panel.show(ui, &labels) {
+        match editor.ai.panel.show_with(ui, &labels, &chat_texts()) {
             ai_ui::ChatAction::None => {}
             ai_ui::ChatAction::Send => editor.ai_send_chat(&ctx),
             ai_ui::ChatAction::Retry => {
@@ -665,10 +686,7 @@ pub fn chat_panel(ui: &mut egui::Ui, editor: &mut Editor) {
                 }
             }
             ai_ui::ChatAction::Stop => editor.ai_cancel(),
-            ai_ui::ChatAction::Clear => {
-                editor.ai.panel.clear();
-                editor.ai.chat_note = None;
-            }
+            ai_ui::ChatAction::Clear => editor.ai.panel.clear(),
             ai_ui::ChatAction::Insert => {
                 if let Some(answer) = editor.ai.panel.last_answer().map(str::to_owned) {
                     editor.ai_insert_chat(&answer, true);
@@ -700,6 +718,20 @@ fn chat_labels<'a>(model: &'a str, ready: bool) -> ai_ui::ChatLabels<'a> {
         model,
         suggestions: &[],
         to_end: crate::tl!("To the end"),
+    }
+}
+
+/// The panel's sentences for a failed request, in the app's language.
+fn chat_texts() -> ai_ui::ChatTexts<'static> {
+    ai_ui::ChatTexts {
+        key_refused: crate::tl!("The provider refused the API key."),
+        not_found: crate::tl!("The provider did not find the model or the address."),
+        rate_limited: crate::tl!("The provider's limit was reached. Wait a moment and retry."),
+        unavailable: crate::tl!("The provider is unavailable right now. Retry in a moment."),
+        timeout: crate::tl!("The provider took too long to answer."),
+        network: crate::tl!("Could not reach the provider. Check the address and the network."),
+        provider_failed: crate::tl!("The provider answered with an error."),
+        details: crate::tl!("Details"),
     }
 }
 

@@ -181,3 +181,11 @@
 	Cards added to the map: {count}.	マップに追加したカード: {count}。
 	Nothing was changed: there was nothing to add.	何も変更されていません。追加するものがありませんでした。
 	Nothing was changed: the card this answer was for is gone, or already says it.	何も変更されていません。この回答の対象のカードがもう無いか、すでに同じ内容です。
+	The provider refused the API key.	プロバイダーが API キーを拒否しました。
+	The provider did not find the model or the address.	プロバイダーがモデルまたはアドレスを見つけられませんでした。
+	The provider's limit was reached. Wait a moment and retry.	プロバイダーの上限に達しました。少し待ってから再試行してください。
+	The provider is unavailable right now. Retry in a moment.	プロバイダーは現在利用できません。しばらくしてから再試行してください。
+	The provider took too long to answer.	プロバイダーの応答に時間がかかりすぎました。
+	Could not reach the provider. Check the address and the network.	プロバイダーに接続できませんでした。アドレスとネットワークを確認してください。
+	The provider answered with an error.	プロバイダーがエラーを返しました。
+	Details	詳細
