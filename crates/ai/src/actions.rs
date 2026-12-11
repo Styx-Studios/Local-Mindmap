@@ -8,6 +8,7 @@ use local_ai::Msg;
 use localmindmap_model::{MindMap, MindNode, new_id};
 
 use crate::extract::extract_json;
+use crate::lang::detect;
 use crate::prompts::{fill, for_lang};
 
 /// What the user asked for.
@@ -54,8 +55,12 @@ pub enum Outcome {
 }
 
 /// The conversation one request sends: a system turn and one user turn.
-pub fn messages(map: &MindMap, request: &Request, lang: &str) -> Result<Vec<Msg>, String> {
-    let prompts = for_lang(lang);
+///
+/// `ui_lang` is the interface language, which is only the fallback: the whole prompt is written in
+/// the language of what the user gave the request (the topic, or the map around the node), so the
+/// model answers in it - see [`request_lang`].
+pub fn messages(map: &MindMap, request: &Request, ui_lang: &str) -> Result<Vec<Msg>, String> {
+    let prompts = for_lang(request_lang(map, request).unwrap_or(ui_lang));
     let system = Msg::System(fill(prompts.system, &[("answer_in", prompts.answer_in)]));
     let user = match request {
         Request::GenerateMap { topic, depth, breadth } => {
@@ -106,10 +111,30 @@ pub fn messages(map: &MindMap, request: &Request, lang: &str) -> Result<Vec<Msg>
     Ok(vec![system, Msg::User(user)])
 }
 
-/// The system turn of the chat panel.
+/// The language the answer to `request` should be in, when what the user gave says it: the topic
+/// for a new map; for a node, the node and the path above it (nearest first, then all of it
+/// together), then a rewrite's instruction. `None` leaves it to the interface language.
+pub fn request_lang(map: &MindMap, request: &Request) -> Option<&'static str> {
+    match request {
+        Request::GenerateMap { topic, .. } => detect(topic),
+        Request::Expand { node, .. } | Request::DeepExpand { node } | Request::Explain { node } | Request::Rephrase { node, .. } => {
+            let mut path = map.path_texts(node);
+            path.reverse();
+            let whole = path.join(" ");
+            let instruction = match request {
+                Request::Rephrase { instruction, .. } => instruction.as_str(),
+                _ => "",
+            };
+            path.iter().map(String::as_str).chain([whole.as_str(), instruction]).find_map(detect)
+        }
+    }
+}
+
+/// The system turn of the chat panel. It is written once per interface language, before the user
+/// types, so it tells the model to answer in the language of the user's messages.
 pub fn chat_system(lang: &str) -> String {
     let prompts = for_lang(lang);
-    fill(prompts.chat_system, &[("answer_in", prompts.answer_in)])
+    fill(prompts.chat_system, &[("answer_in", prompts.answer_follow)])
 }
 
 /// Turns one answer into what the editor applies.
@@ -336,6 +361,75 @@ mod tests {
             }
             other => panic!("expected a user turn, got {other:?}"),
         }
+    }
+
+    fn system_and_user(messages: &[Msg]) -> (String, String) {
+        match messages {
+            [Msg::System(system), Msg::User(user)] => (system.clone(), user.clone()),
+            other => panic!("expected a system and a user turn, got {other:?}"),
+        }
+    }
+
+    /// The generated map is in the language the topic was written in, not in the interface's: the
+    /// 2026-12-09 window test typed a Portuguese topic in the English UI and got an English map,
+    /// because the whole prompt (and its "Answer in English.") followed the interface.
+    #[test]
+    fn a_generated_map_follows_the_language_of_the_topic() {
+        let map = map();
+        let generate = |topic: &str, ui: &str| {
+            let request = Request::GenerateMap { topic: topic.into(), depth: 3, breadth: 4 };
+            system_and_user(&messages(&map, &request, ui).expect("messages"))
+        };
+        let (system, user) =
+            generate("Estudar para uma prova de biologia celular: organelas, membrana, divisão celular e metabolismo energético", "en");
+        assert!(system.contains("Responda em português do Brasil."), "{system}");
+        assert!(!system.contains("Answer in English"), "{system}");
+        assert!(user.contains("Crie um mapa mental"), "{user}");
+        let (system, user) = generate("Plan de marketing para una tienda de ropa en la ciudad", "en");
+        assert!(system.contains("Responde en español."), "{system}");
+        assert!(user.contains("Crea un mapa mental"), "{user}");
+        let (system, user) = generate("How to prepare for a job interview in the tech industry", "pt-br");
+        assert!(system.contains("Answer in English."), "{system}");
+        assert!(user.contains("Create a mind map"), "{user}");
+    }
+
+    /// A topic that says nothing about its language (one word, a name) keeps the interface's.
+    #[test]
+    fn an_ambiguous_topic_keeps_the_interface_language() {
+        let map = map();
+        for (ui, expected) in [("pt-br", "português"), ("es", "español"), ("en", "English")] {
+            let request = Request::GenerateMap { topic: "Sepse".into(), depth: 2, breadth: 3 };
+            let (system, _) = system_and_user(&messages(&map, &request, ui).expect("messages"));
+            assert!(system.contains(expected), "{ui}: {system}");
+        }
+    }
+
+    /// The node actions follow the language of the map they work on. A rewrite keeps the language
+    /// of the card (the instruction may be an English preset of the interface); only a card that
+    /// says nothing about its language takes the instruction's.
+    #[test]
+    fn the_node_actions_follow_the_language_of_the_map() {
+        let mut map = MindMap::new("Mapa", "Protocolo de sepse na emergência");
+        let root = map.root_id().map(str::to_string).unwrap_or_default();
+        let node = map.add_child(&root, "Reconhecimento precoce dos sinais", None);
+        let bare = map.add_child(&root, "Lactato", None);
+        for request in [
+            Request::Expand { node: node.clone(), count: 3 },
+            Request::DeepExpand { node: node.clone() },
+            Request::Explain { node: node.clone() },
+            Request::Rephrase { node: node.clone(), instruction: "make it shorter and more direct for the team".into() },
+        ] {
+            let (system, _) = system_and_user(&messages(&map, &request, "en").expect("messages"));
+            assert!(system.contains("português"), "{request:?}: {system}");
+        }
+        let single = MindMap::new("Map", "Lactato");
+        let lone = single.root_id().map(str::to_string).unwrap_or_default();
+        let rewrite = Request::Rephrase { node: lone, instruction: "make it shorter and more direct for the team".into() };
+        let (system, _) = system_and_user(&messages(&single, &rewrite, "pt-br").expect("messages"));
+        assert!(system.contains("Answer in English."), "{system}");
+        // In a map, a bare card still reads the path above it.
+        let (system, _) = system_and_user(&messages(&map, &Request::Explain { node: bare }, "en").expect("messages"));
+        assert!(system.contains("português"), "{system}");
     }
 
     /// A long topic is treated as content to organize, not as a title.

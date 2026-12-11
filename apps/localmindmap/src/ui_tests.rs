@@ -644,6 +644,31 @@ fn the_generate_dialog_replaces_the_map_with_the_answer() {
     shot(&mut harness, "ai-generated-map");
 }
 
+/// A Portuguese topic typed in the English interface asks the model for a Portuguese map: the
+/// prompt that leaves is in the topic's language, not in the interface's (the 2026-12-09 window
+/// test got an English map back).
+#[test]
+fn the_generate_dialog_asks_in_the_language_of_the_topic() {
+    crate::i18n::set_language("en");
+    let (editor, seen) = ai_editor_seen(r#"{"text":"Biologia celular","children":[{"text":"Organelas"}]}"#);
+    let mut harness = harness_with(editor);
+    harness.run_steps(3);
+    harness.state_mut().ai.generate_topic = Some("Estudar para uma prova de biologia celular: organelas, membrana e divisão celular".into());
+    harness.run_steps(2);
+    harness.get_by_label("Generate").click();
+    wait_for(&mut harness, |editor| editor.doc.map.title.starts_with("Estudar"));
+
+    let seen = seen.lock().expect("the recorded request");
+    match seen.as_slice() {
+        [local_ai::Msg::System(system), local_ai::Msg::User(user)] => {
+            assert!(system.contains("Responda em português do Brasil."), "{system}");
+            assert!(!system.contains("Answer in English"), "{system}");
+            assert!(user.contains("Crie um mapa mental"), "{user}");
+        }
+        other => panic!("expected a system and a user turn, got {other:?}"),
+    }
+}
+
 /// The AI actions live on the card's own menu, not only in the menubar, and "Color branches" is
 /// there for a card that has children.
 #[test]

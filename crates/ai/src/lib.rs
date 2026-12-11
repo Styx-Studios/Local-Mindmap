@@ -11,6 +11,8 @@
 //!   contract's keys are never translated).
 //! - [`extract`]: the tolerant parser for what a model actually answers - reasoning blocks, code
 //!   fences, prose around the JSON, trailing commas.
+//! - [`lang`]: which prompt language the user's request is written in, so the content comes back
+//!   in it and not in the interface's.
 //! - [`actions`]: the five actions and the chat, each turning a request plus the map into messages
 //!   and the answer back into nodes.
 //!
@@ -20,6 +22,7 @@
 pub mod actions;
 pub mod backend;
 pub mod extract;
+pub mod lang;
 pub mod outline;
 pub mod prompts;
 

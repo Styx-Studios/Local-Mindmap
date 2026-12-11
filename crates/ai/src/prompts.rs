@@ -5,11 +5,19 @@
 //! Portuguese and Spanish have their own prose, as the original app had, and Japanese uses the
 //! English prose with a localized "answer in Japanese" line (the original app had no Japanese at
 //! all; a half-translated prompt would be worse than an explicit instruction).
+//!
+//! Which language's fragments an action uses is decided by the request's own text
+//! ([`crate::lang`]); the interface language only when that text does not say.
 
 /// One language's fragments. `{name}` placeholders are filled by [`fill`].
 #[derive(Clone, Copy, Debug)]
 pub struct Prompts {
+    /// The language the actions answer in: the prompt is already in the language of the request
+    /// (see [`crate::lang`]), so this only says it out loud.
     pub answer_in: &'static str,
+    /// The chat's language rule: the user's own messages decide, the interface language when they
+    /// do not say (the chat's system turn is written once, before the user types anything).
+    pub answer_follow: &'static str,
     pub system: &'static str,
     pub chat_system: &'static str,
     pub gen_long: &'static str,
@@ -46,6 +54,7 @@ pub fn fill(template: &str, pairs: &[(&str, &str)]) -> String {
 
 const EN: Prompts = Prompts {
     answer_in: "Answer in English.",
+    answer_follow: "Answer in the language the user writes in; when that is not clear, answer in English.",
     system: "You are a brainstorming assistant that structures ideas into mind maps.\n{answer_in}\nAnswer ALWAYS and ONLY with valid JSON: no markdown, no comments, no text outside the JSON.\nKeep every item short (1 to 5 words when possible).",
     chat_system: "You are an assistant inside a mind map app (Local Mindmap). {answer_in} Be clear and organized. With one click the user turns your last answer into cards under the selected card: every line becomes a card, and a Markdown outline becomes a real branch (`# Topic`, `- Item`, `  - Sub-item` two spaces deeper). So when the user asks for content for the map (ideas, topics, a structure, a branch), answer with just that outline, short items of 1 to 5 words, with no preamble, no remarks before or after it and no code block, and never tell the user to copy or paste it. Any other question gets a short answer in plain text. You cannot edit the map yourself; never claim to have changed it.",
     gen_long: "Organize the CONTENT below into a mind map, extracting the main themes and subtopics:\n\n\"\"\"{topic}\"\"\"",
@@ -62,6 +71,7 @@ const EN: Prompts = Prompts {
 
 const PT_BR: Prompts = Prompts {
     answer_in: "Responda em português do Brasil.",
+    answer_follow: "Responda no idioma em que o usuário escrever; quando não estiver claro, responda em português do Brasil.",
     system: "Você é um assistente de brainstorming que estrutura ideias em mapas mentais.\n{answer_in}\nResponda SEMPRE e SOMENTE com JSON válido: sem markdown, sem comentários, sem texto fora do JSON.\nMantenha cada item curto (1 a 5 palavras quando possível).",
     chat_system: "Você é um assistente dentro de um app de mapas mentais (Local Mindmap). {answer_in} Seja claro e organizado. Com um clique o usuário transforma sua última resposta em cartões sob o cartão selecionado: cada linha vira um cartão, e um esboço em Markdown vira um ramo de verdade (`# Tema`, `- Item`, `  - Subitem` dois espaços mais fundo). Então, quando o usuário pedir conteúdo para o mapa (ideias, tópicos, uma estrutura, um ramo), responda só com esse esboço, itens curtos de 1 a 5 palavras, sem preâmbulo, sem comentário antes ou depois e sem bloco de código, e nunca mande o usuário copiar ou colar. Qualquer outra pergunta recebe uma resposta curta em texto simples. Você não edita o mapa; nunca diga que o alterou.",
     gen_long: "Organize o CONTEÚDO a seguir em um mapa mental, extraindo os temas e subtemas principais:\n\n\"\"\"{topic}\"\"\"",
@@ -78,6 +88,7 @@ const PT_BR: Prompts = Prompts {
 
 const ES: Prompts = Prompts {
     answer_in: "Responde en español.",
+    answer_follow: "Responde en el idioma en que escriba el usuario; cuando no esté claro, responde en español.",
     system: "Eres un asistente de brainstorming que estructura ideas en mapas mentales.\n{answer_in}\nResponde SIEMPRE y SOLO con JSON válido: sin markdown, sin comentarios, sin texto fuera del JSON.\nMantén cada elemento corto (1 a 5 palabras cuando sea posible).",
     chat_system: "Eres un asistente dentro de una app de mapas mentales (Local Mindmap). {answer_in} Sé claro y organizado. Con un clic el usuario convierte tu última respuesta en tarjetas bajo la tarjeta seleccionada: cada línea se vuelve una tarjeta, y un esquema en Markdown se vuelve una rama de verdad (`# Tema`, `- Elemento`, `  - Subelemento` dos espacios más adentro). Así que, cuando el usuario pida contenido para el mapa (ideas, temas, una estructura, una rama), responde solo con ese esquema, elementos cortos de 1 a 5 palabras, sin preámbulo, sin comentarios antes o después y sin bloque de código, y nunca le digas que copie o pegue. Cualquier otra pregunta recibe una respuesta corta en texto simple. No puedes editar el mapa; nunca digas que lo cambiaste.",
     gen_long: "Organiza el CONTENIDO de abajo en un mapa mental, extrayendo los temas y subtemas principales:\n\n\"\"\"{topic}\"\"\"",
@@ -95,6 +106,7 @@ const ES: Prompts = Prompts {
 /// `ja()` cannot be a `const` because of the struct update; the match needs a value.
 const JA: Prompts = Prompts {
     answer_in: "日本語で答えてください。",
+    answer_follow: "ユーザーが書いた言語で答えてください。はっきりしない場合は日本語で答えてください。",
     system: EN.system,
     chat_system: EN.chat_system,
     gen_long: EN.gen_long,
@@ -153,12 +165,16 @@ mod tests {
         assert_eq!(fill("no placeholders", &[("x", "1")]), "no placeholders");
     }
 
+    /// The chat answers in the language the user writes in, and falls back to the interface's.
     #[test]
-    fn the_chat_system_prompt_asks_for_the_ui_language() {
-        for lang in ["en", "pt-br", "es", "ja"] {
-            let chat = fill(for_lang(lang).chat_system, &[("answer_in", for_lang(lang).answer_in)]);
+    fn the_chat_system_prompt_follows_the_user_then_the_ui_language() {
+        for (lang, name) in [("en", "English"), ("pt-br", "português"), ("es", "español"), ("ja", "日本語")] {
+            let chat = crate::actions::chat_system(lang);
             assert!(chat.contains("mind map") || chat.contains("mapas mentais") || chat.contains("mapas mentales"), "{lang}");
-            assert!(chat.contains(for_lang(lang).answer_in), "{lang}");
+            assert!(chat.contains(for_lang(lang).answer_follow), "{lang}: {chat}");
+            assert!(for_lang(lang).answer_follow.contains(name), "{lang}: the fallback is the interface language");
+            let rest = chat.replace(for_lang(lang).answer_follow, "");
+            assert!(!rest.contains(for_lang(lang).answer_in), "{lang}: no fixed language in the chat: {chat}");
         }
     }
 
