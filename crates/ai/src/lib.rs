@@ -22,7 +22,7 @@
 pub mod actions;
 pub mod backend;
 pub mod extract;
-pub mod lang;
+pub use local_ai::lang;
 pub mod outline;
 pub mod prompts;
 
