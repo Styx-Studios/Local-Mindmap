@@ -799,6 +799,23 @@ fn the_chat_sends_the_map_as_context() {
     assert!(joined.contains("do que fala o mapa?"), "the question travels: {joined}");
 }
 
+/// `cargo test` never reads the user's AI connections: opening the chat and the connections form
+/// from the menu, with nothing stubbed, leaves the store alone.
+#[test]
+fn the_tests_never_read_the_users_connections() {
+    crate::ai::STORE_READS.with(|reads| reads.set(0));
+    let mut harness = harness();
+    harness.run_steps(3);
+    for entry in ["Chat", "Connections…"] {
+        harness.get_by_label("AI").click();
+        harness.run_steps(2);
+        harness.get_by_label(entry).click();
+        harness.run_steps(2);
+    }
+    assert!(harness.state().ai.settings_open, "the form opened");
+    assert_eq!(crate::ai::STORE_READS.with(std::cell::Cell::get), 0, "a test read the user's AI connections");
+}
+
 /// A chat with no connection configured says why, inside the panel, with Retry beside it.
 #[test]
 fn the_chat_without_a_connection_says_why() {
@@ -815,7 +832,8 @@ fn the_chat_without_a_connection_says_why() {
 }
 
 /// With no connection, the failure in the chat offers the way to the connections form, and its
-/// button opens it (the header's Settings is the other button of the same name).
+/// button, named for the menu entry that does the same, opens it (the header's Settings is another
+/// button and keeps its name).
 #[test]
 fn the_chat_without_a_connection_opens_the_connections_form() {
     let mut editor = editor();
@@ -828,10 +846,11 @@ fn the_chat_without_a_connection_opens_the_connections_form() {
     harness.run_steps(3);
     assert!(!harness.state().ai.settings_open);
 
-    let buttons: Vec<_> = harness.get_all_by_label("Settings").collect();
-    assert_eq!(buttons.len(), 2, "the header's Settings and the failure's way to the form");
-    let lowest = buttons.into_iter().max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).expect("the failure's button");
-    lowest.click();
+    assert_eq!(harness.get_all_by_label("Settings").count(), 1, "only the header's button is Settings");
+    let reason = harness.get_by_label("No AI connection yet. Open AI > Connections… and add one.").rect();
+    let below: Vec<_> = harness.get_all_by_label("Connections…").filter(|button| button.rect().min.y >= reason.max.y).collect();
+    assert_eq!(below.len(), 1, "one Connections… button in the failure, under its reason");
+    below[0].click();
     harness.run_steps(2);
     assert!(harness.state().ai.settings_open, "the failure's button opens the connections form");
     harness.get_by_label("API key");

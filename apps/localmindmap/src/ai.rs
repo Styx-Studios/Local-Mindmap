@@ -142,7 +142,9 @@ impl Ai {
         Self {
             backend,
             connection: None,
-            loaded: false,
+            // A test never reads the user's store: it hands the panel a stub connection
+            // (`use_connection`) or none, whatever it opens first. The window reads the store at start.
+            loaded: cfg!(test),
             settings_open: false,
             connections: ai_ui::ConnectionsPanel::default(),
             panel,
@@ -170,6 +172,8 @@ impl Ai {
             return;
         }
         self.loaded = true;
+        #[cfg(test)]
+        STORE_READS.with(|reads| reads.set(reads.get() + 1));
         match Connection::load_all(&self.app()) {
             Ok(connections) => self.connection = connections.into_iter().next(),
             Err(error) => self.error = Some(format!("the AI connections could not be read: {error}")),
@@ -291,6 +295,12 @@ impl Ai {
             ai_ui::ConnectionsIntent::LoadModels(draft, key) => self.fetch_models(draft, key),
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this test thread reached the user's connections file (it must stay at zero).
+    pub(crate) static STORE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Default for Ai {
@@ -703,7 +713,7 @@ fn chat_labels<'a>(model: &'a str, ready: bool) -> ai_ui::ChatLabels<'a> {
     ai_ui::ChatLabels {
         title: crate::tl!("Chat"),
         not_configured: if ready { "" } else { crate::tl!("No AI connection yet") },
-        configure: crate::tl!("Settings"),
+        configure: crate::tl!("Connections…"),
         settings: crate::tl!("Settings"),
         clear: crate::tl!("Clear conversation"),
         close: crate::tl!("Close"),
