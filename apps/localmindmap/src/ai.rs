@@ -185,7 +185,8 @@ impl Ai {
         self.store = Store::User;
     }
 
-    /// Where the connection and its key are kept.
+    /// Where the connection and its key are kept (the tests check it).
+    #[cfg(test)]
     pub fn store(&self) -> Store {
         self.store
     }
