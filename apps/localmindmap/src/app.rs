@@ -142,6 +142,8 @@ impl LocalApp {
         };
         app.editor.set_theme(theme);
         app.editor.mode = mode;
+        // The window is the user's: its AI reads their connection and keychain (a test never does).
+        app.editor.ai.use_user_store();
         app.editor.ai.load();
         if let Some(path) = initial {
             app.open_path(path);

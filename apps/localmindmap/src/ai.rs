@@ -101,6 +101,19 @@ struct Fetching {
     rx: Receiver<Result<Vec<String>, String>>,
 }
 
+/// Where the saved connection and its key live.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Store {
+    /// Nowhere: nothing is read, a save stays in memory and no connection has a key. What every
+    /// [`Ai`] starts with, so a test never reads the user's `ai-connections.json` nor the keychain,
+    /// whatever it opens and in whatever order.
+    #[default]
+    Detached,
+    /// The user's: `ai-connections.json` and the OS keychain. Only the window's start picks it
+    /// ([`Ai::use_user_store`]).
+    User,
+}
+
 /// The AI state: who it talks to, what dialog is open, and what is in flight.
 pub struct Ai {
     pub backend: Arc<dyn Backend>,
@@ -108,6 +121,8 @@ pub struct Ai {
     connection: Option<Connection>,
     /// Whether the store was read already (once: the panel is drawn every frame).
     loaded: bool,
+    /// Where the connection and its key are kept: nowhere until the window's start says so.
+    store: Store,
     /// Whether the connections form is open.
     pub settings_open: bool,
     connections: ai_ui::ConnectionsPanel,
@@ -142,9 +157,8 @@ impl Ai {
         Self {
             backend,
             connection: None,
-            // A test never reads the user's store: it hands the panel a stub connection
-            // (`use_connection`) or none, whatever it opens first. The window reads the store at start.
-            loaded: cfg!(test),
+            loaded: false,
+            store: Store::Detached,
             settings_open: false,
             connections: ai_ui::ConnectionsPanel::default(),
             panel,
@@ -166,12 +180,38 @@ impl Ai {
         local_ai::App { id: AI_APP_ID, url: AI_APP_URL }
     }
 
+    /// The user's connections file and keychain from now on: the window's start calls it, a test never.
+    pub fn use_user_store(&mut self) {
+        self.store = Store::User;
+    }
+
+    /// Where the connection and its key are kept.
+    pub fn store(&self) -> Store {
+        self.store
+    }
+
+    /// Whether `connection` has a key in the keychain (never, detached).
+    pub fn has_key(&self, connection: &Connection) -> bool {
+        self.store == Store::User && connection.has_key(&self.app())
+    }
+
+    /// Puts the key in the keychain (nowhere, detached).
+    fn set_key(&self, connection: &Connection, key: &str) -> Result<(), String> {
+        match self.store {
+            Store::User => connection.set_key(&self.app(), key),
+            Store::Detached => Ok(()),
+        }
+    }
+
     /// Reads the saved connection, if there is one (once: the panel is drawn every frame).
     pub fn load(&mut self) {
         if self.loaded {
             return;
         }
         self.loaded = true;
+        if self.store == Store::Detached {
+            return;
+        }
         #[cfg(test)]
         STORE_READS.with(|reads| reads.set(reads.get() + 1));
         match Connection::load_all(&self.app()) {
@@ -238,11 +278,15 @@ impl Ai {
     /// Writes the connection (the key stays in the keychain) and keeps it in use.
     fn save(&mut self, draft: ai_ui::ConnectionDraft, key: String) {
         let connection = connection_of(&draft);
-        if let Err(error) = connection.set_key(&self.app(), &key) {
+        if let Err(error) = self.set_key(&connection, &key) {
             self.connections.failed(error);
             return;
         }
-        match Connection::save_all(&self.app(), std::slice::from_ref(&connection)) {
+        let saved = match self.store {
+            Store::User => Connection::save_all(&self.app(), std::slice::from_ref(&connection)),
+            Store::Detached => Ok(()),
+        };
+        match saved {
             Ok(()) => {
                 self.connection = Some(connection);
                 self.panel.clear();
@@ -259,7 +303,7 @@ impl Ai {
             return;
         }
         let connection = connection_of(&draft);
-        if let Err(error) = connection.set_key(&self.app(), &key) {
+        if let Err(error) = self.set_key(&connection, &key) {
             self.connections.failed(error);
             return;
         }
@@ -304,8 +348,30 @@ thread_local! {
 }
 
 impl Default for Ai {
+    /// The suite's client; in a test, one that never leaves the machine (the live client would read
+    /// the keychain for the key and go to the network).
     fn default() -> Self {
-        Self::new(Arc::new(localmindmap_ai::LiveBackend::new(AI_APP_ID, AI_APP_URL)))
+        #[cfg(test)]
+        let backend: Arc<dyn Backend> = Arc::new(Offline);
+        #[cfg(not(test))]
+        let backend: Arc<dyn Backend> = Arc::new(localmindmap_ai::LiveBackend::new(AI_APP_ID, AI_APP_URL));
+        Self::new(backend)
+    }
+}
+
+/// The client of an [`Ai`] a test builds without one of its own: it answers every call with an
+/// error, and reads neither the keychain nor the network.
+#[cfg(test)]
+pub(crate) struct Offline;
+
+#[cfg(test)]
+impl Backend for Offline {
+    fn stream(&self, _connection: &Connection, _history: &[Msg], _on_delta: &mut dyn FnMut(&str)) -> Result<String, String> {
+        Err("a test has no network".to_string())
+    }
+
+    fn models(&self, _connection: &Connection) -> Result<Vec<String>, String> {
+        Err("a test has no network".to_string())
     }
 }
 
@@ -676,7 +742,7 @@ pub fn chat_panel(ui: &mut egui::Ui, editor: &mut Editor) {
     let ctx = ui.ctx().clone();
     prepare(editor);
     let model = editor.ai.connection().map(|connection| connection.model.clone()).unwrap_or_default();
-    let ready = editor.ai.connection().is_some_and(|connection| connection.has_key(&editor.ai.app()));
+    let ready = editor.ai.connection().is_some_and(|connection| editor.ai.has_key(connection));
     let labels = chat_labels(&model, ready);
     egui::Panel::right("ai-chat").resizable(true).default_size(360.0).max_size(560.0).show(ui, |ui| {
         // The suite's panel keeps one button for the last answer; the map takes it as a branch by

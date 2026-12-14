@@ -816,6 +816,40 @@ fn the_tests_never_read_the_users_connections() {
     assert_eq!(crate::ai::STORE_READS.with(std::cell::Cell::get), 0, "a test read the user's AI connections");
 }
 
+/// Fetching the models and saving from the connections form, with nothing stubbed: the editor a
+/// test builds is detached from the user's store and keychain and talks to an offline client, so
+/// the list fails without leaving the machine and the save stays in memory.
+#[test]
+fn the_form_saves_and_lists_models_without_the_users_store_or_keychain() {
+    crate::ai::STORE_READS.with(|reads| reads.set(0));
+    let mut editor = editor();
+    assert_eq!(editor.ai.store(), crate::ai::Store::Detached);
+    editor.ai.use_connection(Some(local_ai::Connection {
+        id: "localmindmap".into(),
+        provider: "custom".into(),
+        label: "Local".into(),
+        base_url: "http://localhost:9/v1".into(),
+        model: "qa-model".into(),
+    }));
+    editor.ai.settings_open = true;
+    let mut harness = harness_with(editor);
+    harness.run_steps(3);
+    harness.get_by_label("Fetch models").click();
+    for _ in 0..50 {
+        harness.run_steps(1);
+        if harness.query_by_label_contains("a test has no network").is_some() {
+            break;
+        }
+    }
+    harness.get_by_label_contains("a test has no network");
+    harness.get_by_label("Save").click();
+    harness.run_steps(3);
+    assert!(!harness.state().ai.settings_open, "the save closed the form");
+    assert_eq!(harness.state().ai.connection().map(|connection| connection.model.as_str()), Some("qa-model"));
+    assert!(!harness.state().ai.has_key(harness.state().ai.connection().expect("the saved connection")), "no keychain behind a test");
+    assert_eq!(crate::ai::STORE_READS.with(std::cell::Cell::get), 0, "a test read the user's AI connections");
+}
+
 /// A chat with no connection configured says why, inside the panel, with Retry beside it.
 #[test]
 fn the_chat_without_a_connection_says_why() {
