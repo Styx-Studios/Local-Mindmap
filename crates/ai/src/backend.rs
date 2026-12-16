@@ -13,7 +13,10 @@ pub trait Backend: Send + Sync {
     fn stream(&self, connection: &Connection, history: &[Msg], on_delta: &mut dyn FnMut(&str)) -> Result<String, String>;
 
     /// The provider's models, for the picker.
-    fn models(&self, connection: &Connection) -> Result<Vec<String>, String>;
+    ///
+    /// `typed` is the key field of the connections form: used for this request only, never saved
+    /// (a blank field uses the saved key when it may go to `connection`'s address).
+    fn models(&self, connection: &Connection, typed: &str) -> Result<Vec<String>, String>;
 }
 
 /// The suite's client: a per-app identity (its config folder and keychain service) over `local-ai`.
@@ -39,8 +42,9 @@ impl Backend for LiveBackend {
         local_ai::chat_stream(&self.app, connection, history, on_delta)
     }
 
-    fn models(&self, connection: &Connection) -> Result<Vec<String>, String> {
-        local_ai::list_models(&self.app, connection)
+    fn models(&self, connection: &Connection, typed: &str) -> Result<Vec<String>, String> {
+        let key = connection.key_for_models(&self.app, typed)?;
+        local_ai::list_models_with_key(&self.app, connection, &key)
     }
 }
 
@@ -92,7 +96,7 @@ mod tests {
             Ok(self.answer.clone())
         }
 
-        fn models(&self, _connection: &Connection) -> Result<Vec<String>, String> {
+        fn models(&self, _connection: &Connection, _typed: &str) -> Result<Vec<String>, String> {
             Ok(vec!["mock-model".to_string()])
         }
     }

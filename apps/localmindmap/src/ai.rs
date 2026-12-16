@@ -304,16 +304,14 @@ impl Ai {
             return;
         }
         let connection = connection_of(&draft);
-        if let Err(error) = self.set_key(&connection, &key) {
-            self.connections.failed(error);
-            return;
-        }
+        // The key in the field is used for this request only: nothing is saved before Save, so
+        // Cancel leaves the saved key as it was.
         let (tx, rx) = std::sync::mpsc::channel();
         let backend = self.backend.clone();
         std::thread::Builder::new()
             .name("localmindmap-ai-models".into())
             .spawn(move || {
-                let _ = tx.send(backend.models(&connection));
+                let _ = tx.send(backend.models(&connection, &key));
             })
             .ok();
         self.fetching = Some(Fetching { rx });
@@ -371,7 +369,7 @@ impl Backend for Offline {
         Err("a test has no network".to_string())
     }
 
-    fn models(&self, _connection: &Connection) -> Result<Vec<String>, String> {
+    fn models(&self, _connection: &Connection, _typed: &str) -> Result<Vec<String>, String> {
         Err("a test has no network".to_string())
     }
 }

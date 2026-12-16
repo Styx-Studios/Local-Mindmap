@@ -66,7 +66,7 @@ impl localmindmap_ai::Backend for MockAi {
         }
     }
 
-    fn models(&self, _connection: &local_ai::Connection) -> Result<Vec<String>, String> {
+    fn models(&self, _connection: &local_ai::Connection, _typed: &str) -> Result<Vec<String>, String> {
         Ok(vec!["mock-model".to_string()])
     }
 }
