@@ -276,7 +276,17 @@ fn copy_legacy_keys() {
         return;
     }
     let all = connections_for_keys();
-    let copied = copy_keys_once(&marker, &all, |c| c.has_key(&AI_APP), |c| c.key(&AI_LEGACY_APP), |c, key| c.set_key(&AI_APP, key));
+    let copied = copy_keys_once(
+        &marker,
+        &all,
+        |c| c.stored_key(&AI_APP).map(|key| !key.is_empty()),
+        // Read as stored and imported without a destination: `key` would bind the old entry to the
+        // address the file has now, and `set_key` would bind the copy to it. `local-ai` releases an
+        // imported key only to the preset of the connection's own provider (or this machine for a
+        // custom one), so a hand-edited connections file never decides where it goes.
+        |c| c.stored_key(&AI_LEGACY_APP),
+        |c, key| c.import_key(&AI_APP, key),
+    );
     if copied > 0 {
         log::info!("copied {copied} API key(s) from the Local Mind keychain entry to the Local Mindmap one");
     }
@@ -297,7 +307,7 @@ fn copy_legacy_keys() {
 fn copy_keys_once(
     marker: &Path,
     all: &[Connection],
-    has_current: impl Fn(&Connection) -> bool,
+    has_current: impl Fn(&Connection) -> Result<bool, String>,
     legacy_key: impl Fn(&Connection) -> Result<String, String>,
     set_current: impl Fn(&Connection, &str) -> Result<(), String>,
 ) -> usize {
@@ -367,15 +377,22 @@ fn load_legacy_connections() -> Vec<Connection> {
 /// Returns how many keys were copied and how many could not be read or written.
 fn copy_keys(
     all: &[Connection],
-    has_current: impl Fn(&Connection) -> bool,
+    has_current: impl Fn(&Connection) -> Result<bool, String>,
     legacy_key: impl Fn(&Connection) -> Result<String, String>,
     set_current: impl Fn(&Connection, &str) -> Result<(), String>,
 ) -> (usize, usize) {
     let mut copied = 0;
     let mut failed = 0;
     for connection in all {
-        if has_current(connection) {
-            continue;
+        match has_current(connection) {
+            Ok(false) => {}
+            Ok(true) => continue,
+            // An entry that can't be read may hold a key bound to its destination: never overwritten.
+            Err(e) => {
+                log::warn!("legacy AI keys: the current entry of `{}` can't be read ({e}); not copied", connection.id);
+                failed += 1;
+                continue;
+            }
         }
         let key = match legacy_key(connection) {
             Ok(key) => key,
@@ -692,7 +709,7 @@ mod tests {
         // The old side is only ever read: `copy_keys` has no way to delete an entry.
         let (copied, failed) = copy_keys(
             &all,
-            |_| false,
+            |_| Ok(false),
             |_| Ok("sk-old".to_owned()),
             |c, key| {
                 current.borrow_mut().push(format!("{}={key}", c.id));
@@ -723,7 +740,7 @@ mod tests {
     #[test]
     fn a_connection_without_an_old_key_copies_nothing() {
         let all = [connection("localmind")];
-        assert_eq!(copy_keys(&all, |_| false, |_| Ok(String::new()), |_, _| panic!("nothing to copy")), (0, 0));
+        assert_eq!(copy_keys(&all, |_| Ok(false), |_| Ok(String::new()), |_, _| panic!("nothing to copy")), (0, 0));
     }
 
     #[test]
@@ -733,7 +750,7 @@ mod tests {
         // `a` cannot be read; `b` can, and is copied: one broken entry does not stop the rest.
         let (copied, failed) = copy_keys(
             &all,
-            |_| false,
+            |_| Ok(false),
             |c| if c.id == "a" { Err("keychain locked".to_owned()) } else { Ok("sk-b".to_owned()) },
             |c, key| {
                 current.borrow_mut().push(format!("{}={key}", c.id));
@@ -744,10 +761,29 @@ mod tests {
         assert_eq!(current.borrow().as_slice(), ["b=sk-b"]);
     }
 
+    /// A current entry the keychain can't read may hold a key bound to its destination: the old
+    /// key never overwrites it.
+    #[test]
+    fn a_current_entry_that_cannot_be_read_is_not_overwritten() {
+        let all = [connection("a")];
+        let written = std::cell::RefCell::new(Vec::new());
+        let (copied, failed) = copy_keys(
+            &all,
+            |_| Err("keychain locked".to_owned()),
+            |_| Ok("sk-old".to_owned()),
+            |c, _| {
+                written.borrow_mut().push(c.id.clone());
+                Ok(())
+            },
+        );
+        assert_eq!((copied, failed), (0, 1));
+        assert!(written.borrow().is_empty());
+    }
+
     #[test]
     fn a_write_that_fails_is_counted_as_nothing_and_is_not_fatal() {
         let all = [connection("localmind")];
-        assert_eq!(copy_keys(&all, |_| false, |_| Ok("sk".to_owned()), |_, _| Err("locked".to_owned())), (0, 1));
+        assert_eq!(copy_keys(&all, |_| Ok(false), |_| Ok("sk".to_owned()), |_, _| Err("locked".to_owned())), (0, 1));
     }
 
     /// The blocker the review found: the entry in the new service was empty *on purpose* (the user
@@ -759,7 +795,7 @@ mod tests {
         let marker = root.join(KEYS_MARKER);
         let all = [connection("localmind")];
         let entry = std::cell::RefCell::new(None::<String>);
-        let has_current = |_: &Connection| entry.borrow().is_some();
+        let has_current = |_: &Connection| Ok(entry.borrow().is_some());
         let legacy_key = |_: &Connection| Ok("sk-old".to_owned());
         let set_current = |_: &Connection, key: &str| {
             *entry.borrow_mut() = Some(key.to_owned());
@@ -784,7 +820,7 @@ mod tests {
         let marker = root.join(KEYS_MARKER);
         let all = [connection("a")];
         let entry = std::cell::RefCell::new(None::<String>);
-        let has_current = |_: &Connection| entry.borrow().is_some();
+        let has_current = |_: &Connection| Ok(entry.borrow().is_some());
         let locked = |_: &Connection| Err("keychain locked".to_owned());
         let set_current = |_: &Connection, key: &str| {
             *entry.borrow_mut() = Some(key.to_owned());
@@ -808,7 +844,7 @@ mod tests {
         let marker = root.join(KEYS_MARKER);
         let all = [connection("localmind")];
         let entry = std::cell::RefCell::new(None::<String>);
-        let has_current = |_: &Connection| entry.borrow().is_some();
+        let has_current = |_: &Connection| Ok(entry.borrow().is_some());
         let set_current = |_: &Connection, key: &str| {
             *entry.borrow_mut() = Some(key.to_owned());
             Ok(())
@@ -845,7 +881,7 @@ mod tests {
     fn an_empty_first_attempt_is_marked_too_so_nothing_stays_armed() {
         let root = temp("empty");
         let marker = root.join("Nowhere").join(KEYS_MARKER);
-        assert_eq!(copy_keys_once(&marker, &[], |_| false, |_| Ok("sk".to_owned()), |_, _| Ok(())), 0);
+        assert_eq!(copy_keys_once(&marker, &[], |_| Ok(false), |_| Ok("sk".to_owned()), |_, _| Ok(())), 0);
         // Nothing to copy is a first attempt too: the connections the user saves later are theirs,
         // and an old key must never appear over them.
         assert!(marker.is_file());
