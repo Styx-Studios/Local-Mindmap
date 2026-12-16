@@ -726,7 +726,7 @@ mod tests {
         let current = std::cell::RefCell::new(Vec::<String>::new());
         let (copied, failed) = copy_keys(
             &all,
-            |_| true,
+            |_| Ok(true),
             |_| Ok("sk-old".to_owned()),
             |c, key| {
                 current.borrow_mut().push(format!("{}={key}", c.id));
