@@ -260,9 +260,19 @@ pub fn migrate_all() {
     copy_legacy_keys();
 }
 
-/// `<preferences folder>/legacy-keys-copied`.
+/// `<preferences folder>/legacy-keys-copied`, or the same name in the AI test folder when
+/// `LOCAL_AI_TEST_DIR` is set: a test run copies (from its own `keys.json`) and marks there, and never
+/// marks the user's real migration as done.
 fn keys_marker() -> Option<PathBuf> {
-    crate::prefs::path().map(|prefs| prefs.with_file_name(KEYS_MARKER))
+    keys_marker_for(local_ai::store::test_dir(), crate::prefs::path())
+}
+
+/// [`keys_marker`] for a given AI test folder and preferences file.
+fn keys_marker_for(test_dir: Option<PathBuf>, prefs: Option<PathBuf>) -> Option<PathBuf> {
+    match test_dir {
+        Some(dir) => Some(dir.join(KEYS_MARKER)),
+        None => prefs.map(|prefs| prefs.with_file_name(KEYS_MARKER)),
+    }
 }
 
 /// Copies the API keys saved under the old keychain service to the current one, once. The old
@@ -424,6 +434,16 @@ mod tests {
     use super::*;
     use std::ffi::OsStr;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// With the AI test folder set, the marker lives there, never beside the real preferences.
+    #[test]
+    fn the_keys_marker_follows_the_ai_test_folder() {
+        let prefs = PathBuf::from("prefs-dir").join("prefs.json");
+        let test = std::env::temp_dir().join("ai-test");
+        assert_eq!(keys_marker_for(Some(test.clone()), Some(prefs.clone())), Some(test.join(KEYS_MARKER)));
+        assert_eq!(keys_marker_for(None, Some(prefs)), Some(PathBuf::from("prefs-dir").join(KEYS_MARKER)));
+        assert_eq!(keys_marker_for(None, None), None);
+    }
 
     fn temp(tag: &str) -> PathBuf {
         static N: AtomicUsize = AtomicUsize::new(0);
