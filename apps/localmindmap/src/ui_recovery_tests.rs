@@ -29,7 +29,7 @@ fn app(path: Option<PathBuf>) -> LocalApp {
     LocalApp::for_test(
         craft_window::Frame::Desktop,
         Prefs { language: "en".into(), theme: ThemeMode::Light.id().to_string(), check_updates_at_startup: true },
-        Document { map, path, dirty: false },
+        Document { map, path, dirty: false, disk: None },
         ThemeMode::Light,
     )
 }

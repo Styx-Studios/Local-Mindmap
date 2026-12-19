@@ -47,7 +47,7 @@ pub struct Recovery {
     /// When the map was last looked at; `None` while it is clean, so the first change is copied at once.
     last_check: Option<Instant>,
     /// What the copy on disk holds: the map's file and its JSON. `None`: there is no copy.
-    written: Option<(Option<PathBuf>, String)>,
+    written: Option<(Option<PathBuf>, Option<localmindmap_io::Stamp>, String)>,
 }
 
 impl Recovery {
@@ -88,11 +88,11 @@ impl Recovery {
 
     fn write_if_changed(&mut self, doc: &Document) -> Result<(), String> {
         let json = localmindmap_io::to_json(&doc.map).map_err(|e| e.to_string())?;
-        if self.written.as_ref().is_some_and(|(path, last)| *path == doc.path && *last == json) {
+        if self.written.as_ref().is_some_and(|(path, disk, last)| *path == doc.path && *disk == doc.disk && *last == json) {
             return Ok(());
         }
-        self.store.write(&doc.map, doc.path.as_deref(), now_secs()).map_err(|e| e.to_string())?;
-        self.written = Some((doc.path.clone(), json));
+        self.store.write_copy(&doc.map, doc.path.as_deref(), doc.disk, now_secs()).map_err(|e| e.to_string())?;
+        self.written = Some((doc.path.clone(), doc.disk, json));
         Ok(())
     }
 
@@ -146,7 +146,7 @@ mod tests {
     }
 
     fn doc(dirty: bool) -> Document {
-        Document { map: MindMap::new("Map", "Central"), path: None, dirty }
+        Document { map: MindMap::new("Map", "Central"), path: None, dirty, disk: None }
     }
 
     fn edit(doc: &mut Document, text: &str) {

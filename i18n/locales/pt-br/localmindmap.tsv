@@ -189,3 +189,9 @@
 	Could not reach the provider. Check the address and the network.	Não foi possível conectar ao provedor. Confira o endereço e a rede.
 	The provider answered with an error.	O provedor respondeu com um erro.
 	Details	Detalhes
+	{name} was no longer on disk: it was written again.	{name} não estava mais no disco: foi gravado de novo.
+	The file changed on disk	O arquivo mudou no disco
+	{name} was changed by another program after this window opened or saved it. Saving here would replace those changes.	{name} foi alterado por outro programa depois que esta janela o abriu ou salvou. Salvar aqui substituiria essas alterações.
+	Save a copy keeps the other version as it is, and this window goes on with the copy.	Salvar uma cópia mantém a outra versão como está, e esta janela segue com a cópia.
+	Save a copy…	Salvar uma cópia…
+	Overwrite	Sobrescrever

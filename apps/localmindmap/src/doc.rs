@@ -1,4 +1,5 @@
-//! The open map: its nodes, where it came from, and whether it has unsaved changes.
+//! The open map: its nodes, where it came from, whether it has unsaved changes, and what its file held
+//! when this window last read or wrote it.
 
 use std::path::{Path, PathBuf};
 
@@ -12,26 +13,68 @@ pub struct Document {
     pub path: Option<PathBuf>,
     /// Edits since the last save.
     pub dirty: bool,
+    /// What `path` held when this window last read or wrote it: a save to `path` checks the file
+    /// against it first ([`Document::save_checked`]). `None` for a map never saved, and for a
+    /// recovered map whose copy did not keep it (then a file that exists counts as changed).
+    pub disk: Option<map_io::Stamp>,
+}
+
+/// What [`Document::save_checked`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Saved {
+    /// The file held what this window last saw there; it now holds the map.
+    Written,
+    /// The file had been deleted or moved away; it was written again.
+    Recreated,
+    /// Another program changed the file: nothing was written, the map is as it was.
+    Changed,
 }
 
 impl Document {
     /// A new, empty map.
     pub fn untitled(title: &str, root_text: &str) -> Self {
-        Self { map: MindMap::new(title, root_text), path: None, dirty: false }
+        Self { map: MindMap::new(title, root_text), path: None, dirty: false, disk: None }
     }
 
     /// Reads a map from disk. The path becomes the document's own only when the read worked.
     pub fn open(path: &Path) -> Result<Self, map_io::Error> {
-        let map = map_io::load(path)?;
-        Ok(Self { map, path: Some(path.to_path_buf()), dirty: false })
+        let (map, stamp) = map_io::load_stamped(path)?;
+        Ok(Self { map, path: Some(path.to_path_buf()), dirty: false, disk: Some(stamp) })
     }
 
-    /// Writes the map to `path`, which becomes the document's file.
+    /// Writes the map to `path`, which becomes the document's file, whatever the file holds now: the
+    /// person chose that file (Save As) or chose to write over it (Overwrite).
     pub fn save(&mut self, path: &Path) -> Result<(), map_io::Error> {
-        map_io::save(&self.map, path)?;
+        let stamp = map_io::save_stamped(&self.map, path)?;
+        self.written(path, stamp);
+        Ok(())
+    }
+
+    /// Writes the map to `path`, its own file, only when the file still holds what this window last
+    /// read or wrote there, or is gone. A file another program changed is left as it is.
+    pub fn save_checked(&mut self, path: &Path) -> Result<Saved, map_io::Error> {
+        match map_io::save_checked(&self.map, path, self.disk)? {
+            map_io::Checked::Written(stamp) => {
+                self.written(path, stamp);
+                Ok(Saved::Written)
+            }
+            map_io::Checked::Recreated(stamp) => {
+                self.written(path, stamp);
+                Ok(Saved::Recreated)
+            }
+            map_io::Checked::Changed => Ok(Saved::Changed),
+        }
+    }
+
+    fn written(&mut self, path: &Path, stamp: map_io::Stamp) {
         self.path = Some(path.to_path_buf());
         self.dirty = false;
-        Ok(())
+        self.disk = Some(stamp);
+    }
+
+    /// Whether `path` is this map's own file (the one a plain Save checks before writing).
+    pub fn is_own_file(&self, path: &Path) -> bool {
+        self.path.as_deref() == Some(path)
     }
 
     /// The file name, or `untitled` for a map that was never saved.
@@ -76,7 +119,44 @@ mod tests {
 
         let opened = Document::open(&path).expect("open");
         assert_eq!(opened.map.title(), "Mapa");
+        assert!(opened.is_own_file(&path));
         assert_eq!(opened.path.as_deref(), Some(path.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Open, then another program writes the file: the checked save leaves it alone and the map stays
+    /// unsaved. A plain save (Overwrite) writes, and the next checked save goes through again.
+    #[test]
+    fn a_checked_save_leaves_a_file_another_program_changed() {
+        let dir = scratch("changed");
+        let path = dir.join("mapa.tmind");
+        Document::untitled("Mapa", "Central").save(&path).expect("save");
+        let mut doc = Document::open(&path).expect("open");
+        assert!(doc.disk.is_some(), "the open remembers what the file held");
+        doc.map.title = Some("Mine".into());
+        doc.dirty = true;
+        std::fs::write(&path, "theirs").expect("another program writes");
+
+        assert_eq!(doc.save_checked(&path), Ok(Saved::Changed));
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "theirs");
+        assert!(doc.dirty, "nothing was saved");
+
+        doc.save(&path).expect("overwrite");
+        assert!(!doc.dirty);
+        doc.dirty = true;
+        assert_eq!(doc.save_checked(&path), Ok(Saved::Written), "after the overwrite, the file is the map's again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_checked_save_writes_a_deleted_file_again() {
+        let dir = scratch("gone");
+        let path = dir.join("mapa.tmind");
+        Document::untitled("Mapa", "Central").save(&path).expect("save");
+        let mut doc = Document::open(&path).expect("open");
+        std::fs::remove_file(&path).expect("deleted");
+        assert_eq!(doc.save_checked(&path), Ok(Saved::Recreated));
+        assert!(Document::open(&path).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

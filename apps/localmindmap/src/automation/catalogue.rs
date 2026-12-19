@@ -83,8 +83,13 @@ pub fn params(id: &str) -> Value {
             "root": text("Text of the central idea (default: the app's)"),
         })),
         "file.open" => required(only(json!({"path": text("The .tmind map to open")})), &["path"]),
-        "file.save" => only(json!({"path": text("Where to save (default: the map's own file; a map never saved needs one)")})),
-        "file.save_as" => required(only(json!({"path": text("Where to save the map; that file becomes the map's")})), &["path"]),
+        "file.save" => only(json!({
+            "path": text("Where to save (default: the map's own file; a map never saved needs one)"),
+            "overwrite": {"type": "boolean", "description": "Write over the map's own file even when another program changed it since the map was opened or last saved (default false: the save is refused and nothing is written)"},
+        })),
+        "file.save_as" => {
+            required(only(json!({"path": text("Where to save the map; that file becomes the map's (written whatever it holds)")})), &["path"])
+        }
         "file.export.0" | "file.export.1" | "file.export.2" | "file.export.3" => {
             required(only(json!({"path": text("File to write the export to (the format is the command's)")})), &["path"])
         }

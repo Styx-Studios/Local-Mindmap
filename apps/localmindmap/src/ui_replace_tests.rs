@@ -16,7 +16,7 @@ const FIXTURE: &str = include_str!("../../../crates/io/tests/fixtures/sepse.tmin
 
 fn app(path: Option<PathBuf>, dirty: bool) -> LocalApp {
     let map = localmindmap_io::parse(FIXTURE).expect("the fixture opens");
-    let doc = Document { map, path, dirty };
+    let doc = Document { map, path, dirty, disk: None };
     LocalApp::for_test(
         craft_window::Frame::Desktop,
         Prefs { language: "en".into(), theme: ThemeMode::Light.id().to_string(), check_updates_at_startup: true },
@@ -140,4 +140,66 @@ fn a_file_dropped_on_a_dirty_map_asks_first() {
     h.run_steps(3);
     let _ = std::fs::remove_file(&dropped);
     assert!(h.state().editor.doc.map.nodes.iter().any(|n| n.text == "only in the dropped file"), "Don't save did not open the dropped file");
+}
+
+/// Ctrl+O on the unsaved map, "Don't save", and the picker is asked for: returns how many pickers
+/// the window has asked for so far.
+fn open_without_saving(h: &mut Harness<'_, LocalApp>, what: &str) -> usize {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
+    h.run_steps(3);
+    assert!(h.state().replace_confirming(), "{what}: Open on the unsaved map did not ask");
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
+    assert!(!h.state().replace_confirming(), "{what}: Don't save did not answer");
+    h.state().pickers_for_test().asked_for_test().len()
+}
+
+/// After an open that failed - a truncated file, an empty one, one that is not a map, one that is
+/// gone - and after a picker that was cancelled, the map is still unsaved and the next Open asks again:
+/// "Don't save" answers every time and the picker opens. The window keeps no state that swallows the
+/// answer. (In the 1.6.9 run the click on "Don't save" was lost after a failed open; that click never
+/// reached the app: see the report of step 133. New map after an error answers too.)
+#[test]
+fn dont_save_answers_after_a_failed_or_cancelled_open() {
+    let gone = scratch("gone-before-it-opened");
+    let _ = std::fs::remove_file(&gone);
+    let cases: [(&str, Option<&[u8]>); 4] = [
+        ("truncated", Some(b"{\"id\":\"m\",\"title\":\"t\",\"nodes\":[{\"id\":\"r\",\"te")),
+        ("empty", Some(b"")),
+        ("not a map", Some(b"this is not a map")),
+        ("gone", None),
+    ];
+    for (what, bytes) in cases {
+        let broken = if let Some(bytes) = bytes {
+            let path = scratch(&what.replace(' ', "-"));
+            std::fs::write(&path, bytes).expect("the broken file");
+            path
+        } else {
+            gone.clone()
+        };
+        let mut h = harness(app(None, true));
+        let before = nodes(&h);
+        assert_eq!(open_without_saving(&mut h, what), 1);
+        h.state().pickers_for_test().answer_for_test(Some(broken.clone()));
+        h.run_steps(3);
+        assert!(h.state().error.as_deref().is_some_and(|e| e.starts_with("the map could not be opened")), "{what}: {:?}", h.state().error);
+        assert!(h.state().editor.doc.dirty && nodes(&h) == before, "{what}: the failed open touched the map");
+
+        assert_eq!(open_without_saving(&mut h, what), 2, "{what}: the picker did not open after the failed open");
+        // Cancelled in the picker: the next Open still asks and still answers.
+        h.state().pickers_for_test().answer_for_test(None);
+        h.run_steps(3);
+        assert_eq!(open_without_saving(&mut h, what), 3, "{what}: the picker did not open after a cancelled one");
+        h.state().pickers_for_test().answer_for_test(None);
+        h.run_steps(3);
+
+        // New map after the error: Don't save lets the new map in.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        h.run_steps(3);
+        assert!(h.state().replace_confirming(), "{what}: New map did not ask");
+        h.get_by_label("Don't save").click();
+        h.run_steps(3);
+        assert!(!h.state().replace_confirming() && !h.state().editor.doc.dirty, "{what}: Don't save did not let the new map in");
+        let _ = std::fs::remove_file(&broken);
+    }
 }

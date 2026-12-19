@@ -52,12 +52,96 @@ pub fn parse(text: &str) -> Result<MindMap, Error> {
 
 /// Reads a map from disk.
 pub fn load(path: &Path) -> Result<MindMap, Error> {
+    load_stamped(path).map(|(map, _)| map)
+}
+
+/// Reads a map from disk, with the [`Stamp`] of the bytes it was read from: what a later save
+/// compares the file against ([`save_checked`]).
+pub fn load_stamped(path: &Path) -> Result<(MindMap, Stamp), Error> {
     let size = std::fs::metadata(path).map_err(|e| Error::Io(e.to_string()))?.len();
     if size > MAX_FILE_BYTES {
         return Err(Error::TooLarge);
     }
-    let text = std::fs::read_to_string(path).map_err(|e| Error::Io(e.to_string()))?;
-    parse(&text)
+    let bytes = std::fs::read(path).map_err(|e| Error::Io(e.to_string()))?;
+    let text = std::str::from_utf8(&bytes).map_err(|e| Error::Format(e.to_string()))?;
+    let map = parse(text)?;
+    Ok((map, Stamp::of(&bytes)))
+}
+
+/// What a map file held when the app last read or wrote it: the length and a hash of its bytes.
+///
+/// A save compares the file against this before writing over it. The decision is by content, never
+/// by the file's date: a sync client or a FAT volume puts dates on files that say nothing about
+/// their content. The length only lets a different file be told apart without reading it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub len: u64,
+    pub hash: u64,
+}
+
+impl Stamp {
+    /// The stamp of `bytes`. The hash is FNV-1a (64 bits): stable across builds, so a stamp kept
+    /// in a recovery copy still compares after an update, and an accidental match between two
+    /// different files of the same length is about one in 2^64.
+    pub fn of(bytes: &[u8]) -> Self {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        Self { len: bytes.len() as u64, hash }
+    }
+}
+
+/// The file on disk, against what the app last read or wrote there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disk {
+    /// It holds what the app last read or wrote.
+    Same,
+    /// It holds something else: another program wrote it, or the app does not know what it held
+    /// (no stamp).
+    Changed,
+    /// There is no file, and its folder is there: it was deleted or moved away.
+    Gone,
+}
+
+/// Compares the file at `path` with `known`, the stamp of what the app last read or wrote there
+/// (`None`: the app does not know, and a file that exists counts as changed). A file that cannot be
+/// read, or whose folder is gone, is an error: the caller cannot tell, so it must not write over it
+/// as if nothing happened.
+pub fn disk_state(path: &Path, known: Option<Stamp>) -> Result<Disk, Error> {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return gone_or_folder_missing(path, &e),
+        Err(e) => return Err(Error::Io(e.to_string())),
+    };
+    let Some(known) = known else { return Ok(Disk::Changed) };
+    if !meta.is_file() || meta.len() != known.len {
+        return Ok(Disk::Changed);
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return gone_or_folder_missing(path, &e),
+        Err(e) => return Err(Error::Io(e.to_string())),
+    };
+    Ok(if Stamp::of(&bytes) == known { Disk::Same } else { Disk::Changed })
+}
+
+/// A file that is not there: gone when its folder is, an error when the folder is gone too.
+fn gone_or_folder_missing(path: &Path, error: &std::io::Error) -> Result<Disk, Error> {
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    if folder.is_dir() { Ok(Disk::Gone) } else { Err(Error::Io(error.to_string())) }
+}
+
+/// What [`save_checked`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checked {
+    /// The file held what the app last saw there, and now holds the map.
+    Written(Stamp),
+    /// The file was gone (deleted or moved away) and was written again with the map.
+    Recreated(Stamp),
+    /// The file changed on disk: nothing was written.
+    Changed,
 }
 
 /// The bytes a save writes: pretty JSON, two spaces, exactly the shape the other app produces.
@@ -65,10 +149,39 @@ pub fn to_json(map: &MindMap) -> Result<String, Error> {
     serde_json::to_string_pretty(map).map_err(|e| Error::Format(e.to_string()))
 }
 
-/// Writes the map to `path` through a sibling file and a rename.
+/// Writes the map to `path` through a sibling file and a rename, whatever the file holds now.
 pub fn save(map: &MindMap, path: &Path) -> Result<(), Error> {
+    save_stamped(map, path).map(|_| ())
+}
+
+/// [`save`], returning the [`Stamp`] of what was written.
+pub fn save_stamped(map: &MindMap, path: &Path) -> Result<Stamp, Error> {
     let text = to_json(map)?;
-    save_text(&text, path)
+    save_text(&text, path)?;
+    Ok(Stamp::of(text.as_bytes()))
+}
+
+/// Writes the map to `path` only if the file still holds what the app last read or wrote there
+/// (`known`; see [`disk_state`]), or is gone. The new bytes go to the sibling file first and the
+/// file is compared right before the rename, so the window in which another program's write can
+/// still be replaced is the time between that read and the rename.
+pub fn save_checked(map: &MindMap, path: &Path, known: Option<Stamp>) -> Result<Checked, Error> {
+    let text = to_json(map)?;
+    let temp = write_temp(text.as_bytes(), path)?;
+    let state = match disk_state(path, known) {
+        Ok(state) => state,
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e);
+        }
+    };
+    if state == Disk::Changed {
+        let _ = std::fs::remove_file(&temp);
+        return Ok(Checked::Changed);
+    }
+    commit(&temp, path)?;
+    let stamp = Stamp::of(text.as_bytes());
+    Ok(if state == Disk::Gone { Checked::Recreated(stamp) } else { Checked::Written(stamp) })
 }
 
 /// Writes `text` to `path` through a sibling file and a rename.
@@ -79,14 +192,30 @@ pub fn save_text(text: &str, path: &Path) -> Result<(), Error> {
 /// Writes `bytes` to `path` through a sibling file and a rename. Both a map and an export go through
 /// here, so an interrupted write never leaves half a file.
 pub fn save_bytes(bytes: &[u8], path: &Path) -> Result<(), Error> {
+    let temp = write_temp(bytes, path)?;
+    commit(&temp, path)
+}
+
+/// Writes `bytes` to the sibling file a save renames over `path`, and returns it.
+fn write_temp(bytes: &[u8], path: &Path) -> Result<PathBuf, Error> {
     let temp = temp_sibling(path);
-    std::fs::write(&temp, bytes).map_err(|e| Error::Io(e.to_string()))?;
-    // `rename` replaces an existing file on both Windows (MoveFileEx with MOVEFILE_REPLACE_EXISTING)
-    // and Unix, and it is the only step the user can perceive either way.
-    match std::fs::rename(&temp, path) {
-        Ok(()) => Ok(()),
+    match std::fs::write(&temp, bytes) {
+        Ok(()) => Ok(temp),
         Err(e) => {
             let _ = std::fs::remove_file(&temp);
+            Err(Error::Io(e.to_string()))
+        }
+    }
+}
+
+/// Renames the sibling file over `path`. `rename` replaces an existing file on both Windows
+/// (MoveFileEx with MOVEFILE_REPLACE_EXISTING) and Unix, and it is the only step the user can
+/// perceive either way.
+fn commit(temp: &Path, path: &Path) -> Result<(), Error> {
+    match std::fs::rename(temp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(temp);
             Err(Error::Io(e.to_string()))
         }
     }
@@ -203,6 +332,115 @@ mod tests {
         let leftovers: Vec<_> =
             std::fs::read_dir(&dir).expect("dir").flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A scratch folder of one test, empty.
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("localmindmap-io-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        dir
+    }
+
+    fn temp_files(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .expect("dir")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect()
+    }
+
+    /// The stamp of a load is the stamp of the bytes on disk, and a save's stamp is what it wrote.
+    #[test]
+    fn load_and_save_stamp_the_bytes_of_the_file() {
+        let dir = scratch("stamp");
+        let path = dir.join("mapa.tmind");
+        let written = save_stamped(&sample(), &path).expect("save");
+        let bytes = std::fs::read(&path).expect("read");
+        assert_eq!(written, Stamp::of(&bytes));
+        let (_, read) = load_stamped(&path).expect("load");
+        assert_eq!(read, written);
+        assert_ne!(Stamp::of(b"abc"), Stamp::of(b"abd"), "one byte apart, two stamps");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file holds what the app last saw there: the save writes.
+    #[test]
+    fn a_checked_save_writes_over_an_unchanged_file() {
+        let dir = scratch("same");
+        let path = dir.join("mapa.tmind");
+        let known = save_stamped(&sample(), &path).expect("first save");
+        let mut changed = sample();
+        changed.title = Some("Outro".into());
+        let outcome = save_checked(&changed, &path, Some(known)).expect("checked save");
+        let loaded = load(&path).expect("load");
+        assert_eq!(loaded.title.as_deref(), Some("Outro"));
+        assert_eq!(outcome, Checked::Written(Stamp::of(&std::fs::read(&path).expect("read"))));
+        assert!(temp_files(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another program wrote the file after the app read it: nothing is written, and the other
+    /// program's bytes stay exactly as they are (same length too: the content decides).
+    #[test]
+    fn a_checked_save_does_not_write_over_a_file_changed_on_disk() {
+        let dir = scratch("changed");
+        let path = dir.join("mapa.tmind");
+        let known = save_stamped(&sample(), &path).expect("first save");
+        let mut theirs = std::fs::read(&path).expect("read");
+        let last = theirs.len() - 2;
+        theirs[last] = if theirs[last] == b' ' { b'\t' } else { b' ' };
+        std::fs::write(&path, &theirs).expect("the other program writes");
+        assert_eq!(disk_state(&path, Some(known)), Ok(Disk::Changed), "same length, other bytes");
+
+        let mut mine = sample();
+        mine.title = Some("Mine".into());
+        assert_eq!(save_checked(&mine, &path, Some(known)), Ok(Checked::Changed));
+        assert_eq!(std::fs::read(&path).expect("read"), theirs, "the other program's file was replaced");
+        assert!(temp_files(&dir).is_empty(), "a refused save left its temporary file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file the app knows nothing about (no stamp) counts as changed: it is never written over
+    /// unasked.
+    #[test]
+    fn a_file_without_a_stamp_counts_as_changed() {
+        let dir = scratch("unknown");
+        let path = dir.join("mapa.tmind");
+        std::fs::write(&path, "{}").expect("write");
+        assert_eq!(disk_state(&path, None), Ok(Disk::Changed));
+        assert_eq!(save_checked(&sample(), &path, None), Ok(Checked::Changed));
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "{}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file deleted or moved away while the map was open is written again, and the save says so.
+    #[test]
+    fn a_checked_save_writes_a_deleted_file_again() {
+        let dir = scratch("gone");
+        let path = dir.join("mapa.tmind");
+        let known = save_stamped(&sample(), &path).expect("first save");
+        std::fs::remove_file(&path).expect("deleted by another program");
+        assert_eq!(disk_state(&path, Some(known)), Ok(Disk::Gone));
+        let outcome = save_checked(&sample(), &path, Some(known)).expect("checked save");
+        assert!(matches!(outcome, Checked::Recreated(_)), "{outcome:?}");
+        assert!(load(&path).is_ok(), "the file is back");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The folder is gone too: the app cannot tell what happened, so it is an error, not a save.
+    #[test]
+    fn a_checked_save_into_a_folder_that_is_gone_is_an_error() {
+        let dir = scratch("folder");
+        let path = dir.join("sub").join("mapa.tmind");
+        std::fs::create_dir_all(dir.join("sub")).expect("sub");
+        let known = save_stamped(&sample(), &path).expect("first save");
+        std::fs::remove_dir_all(dir.join("sub")).expect("the folder goes");
+        assert!(matches!(disk_state(&path, Some(known)), Err(Error::Io(_))));
+        assert!(matches!(save_checked(&sample(), &path, Some(known)), Err(Error::Io(_))));
+        assert!(!dir.join("sub").exists(), "the folder was created again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -7,6 +7,9 @@
 //! portal through zbus (pure Rust) on Linux, a Zenity fallback when there is no portal.
 //!
 //! Opening a picker never blocks the frame, and a cancelled dialog is silence.
+//!
+//! In a test build no dialog is ever shown: a request is only recorded ([`Pickers::asked_for_test`])
+//! and the test answers it ([`Pickers::answer_for_test`]), so `cargo test` never opens a window.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +26,9 @@ pub enum Picked {
 pub struct Pickers {
     showing: Arc<AtomicBool>,
     done: Arc<Mutex<Vec<Picked>>>,
+    /// The titles of the pickers a test build was asked for, oldest first.
+    #[cfg(test)]
+    asked: Mutex<Vec<String>>,
 }
 
 impl Pickers {
@@ -39,7 +45,7 @@ impl Pickers {
         if let Some((label, extensions)) = filter {
             dialog = dialog.add_filter(label, extensions);
         }
-        self.run(ctx, move || pollster::block_on(dialog.pick_file()).map(|handle| Picked::File(handle.path().to_path_buf())))
+        self.run(ctx, title, move || pollster::block_on(dialog.pick_file()).map(|handle| Picked::File(handle.path().to_path_buf())))
     }
 
     /// Asks for a file to write. `file_name` is the name the dialog suggests; the answer arrives
@@ -49,11 +55,12 @@ impl Pickers {
         if let Some((label, extensions)) = filter {
             dialog = dialog.add_filter(label, extensions);
         }
-        self.run(ctx, move || pollster::block_on(dialog.save_file()).map(|handle| Picked::File(handle.path().to_path_buf())))
+        self.run(ctx, title, move || pollster::block_on(dialog.save_file()).map(|handle| Picked::File(handle.path().to_path_buf())))
     }
 
     /// Runs `dialog` on a worker thread; its result is queued, and the frame that asked is woken up.
-    fn run(&self, ctx: &egui::Context, dialog: impl FnOnce() -> Option<Picked> + Send + 'static) -> bool {
+    #[cfg(not(test))]
+    fn run(&self, ctx: &egui::Context, _title: &str, dialog: impl FnOnce() -> Option<Picked> + Send + 'static) -> bool {
         if self.busy() {
             return false;
         }
@@ -71,6 +78,34 @@ impl Pickers {
                 ctx.request_repaint(); // wakes the frame that consumes the answer
             })
             .is_ok()
+    }
+
+    /// A test build records the request instead of showing a dialog; the picker is busy until the
+    /// test answers it.
+    #[cfg(test)]
+    fn run(&self, _ctx: &egui::Context, title: &str, dialog: impl FnOnce() -> Option<Picked> + Send + 'static) -> bool {
+        drop(dialog);
+        if self.busy() {
+            return false;
+        }
+        self.showing.store(true, Ordering::SeqCst);
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(title.to_string());
+        true
+    }
+
+    /// The titles of the pickers asked for so far (a test build).
+    #[cfg(test)]
+    pub fn asked_for_test(&self) -> Vec<String> {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Answers the open picker of a test build: `Some` picks that file, `None` cancels.
+    #[cfg(test)]
+    pub fn answer_for_test(&self, path: Option<PathBuf>) {
+        if let Some(path) = path {
+            self.done.lock().unwrap_or_else(PoisonError::into_inner).push(Picked::File(path));
+        }
+        self.showing.store(false, Ordering::SeqCst);
     }
 
     /// The choices ready so far; the frame that asks clears the queue.

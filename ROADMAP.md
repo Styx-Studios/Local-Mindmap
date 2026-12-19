@@ -21,6 +21,8 @@ changed in each version.
 - **No general log file.** A crash leaves `crash.log`, but warnings (a recovery copy that could not be written, a
   preference file that could not be read) go nowhere unless they reach the window.
 - **A very large map** is refused as a single PNG export (the image is capped at 64 million pixels).
+- **No reload of a file changed by another program.** A save notices the change and asks before writing over
+  it, but the window neither shows the change when it happens nor reloads the file.
 
 ## Planned
 

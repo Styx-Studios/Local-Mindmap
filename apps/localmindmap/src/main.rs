@@ -31,6 +31,8 @@ mod suite_entry;
 mod theme;
 
 #[cfg(test)]
+mod ui_conflict_tests;
+#[cfg(test)]
 mod ui_guards;
 #[cfg(test)]
 mod ui_pointer_tests;

@@ -58,14 +58,17 @@ changing anything:** the rules below are the summary, not the whole.
 - **Never-crash:** no `unwrap`/`expect`/`panic!`/`unreachable!`/`todo!` outside tests (clippy
   blocks them), `unsafe` forbidden. Every input (path, file, argument) is hostile until proven
   otherwise.
-- **The map belongs to the user:** no field lost in the `.tmind` round-trip, no non-atomic
-  write. Recovery copies live in the app's folder, never next to or over the user's file; tests point
+- **The map belongs to the user:** no field lost in the `.tmind` round-trip, no field added that the file
+  did not have (`updatedAt` aside, which an edit stamps), no non-atomic write, and no save over a file another
+  program changed without asking (`Document::save_checked`; the stamp of the file is kept by the recovery copy
+  too). Recovery copies live in the app's folder, never next to or over the user's file; tests point
   them at a temp dir (`attach_recovery_for_test` or `LOCALMINDMAP_RECOVERY_DIR`), never at the real folder. Proprietary format? Only `.tmind`, which is open and existed before this app.
 - **Disk:** on the maintainer's workstation the `target/` policy of `dev-notes` (`MEMORY.md` §4) applies; elsewhere, `cargo clean` when done.
 
 ## Structure
 - `apps/localmindmap` — the app: `main.rs` (args, icon, window), `app.rs` (menus, toolbar, About with
-  update), `canvas.rs` (drawing and interaction of the map, minimap, width handle, "+" on the 4 sides of the
+  update), `app/conflict.rs` (every save to the map's own file: compared with what the window last read or
+  wrote there, and the modal "Save a copy… / Overwrite / Cancel" when another program changed it), `canvas.rs` (drawing and interaction of the map, minimap, width handle, "+" on the 4 sides of the
   root), `edit.rs` (selection, inline text, card menu, note, "Move to…" with parent/side, Help,
   keyboard and undo), `ai.rs` (the 5 actions, the chat and the status/error strip, drawn before the canvas;
   the chat and the connections form are the suite's `craft-ai-ui`, and the map goes as the panel's

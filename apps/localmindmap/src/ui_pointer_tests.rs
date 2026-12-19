@@ -20,7 +20,7 @@ fn app() -> LocalApp {
     map.add_child(&long, "Pontuação SOFA calculada a cada oito horas durante toda a internação na unidade de terapia intensiva", None);
     map.add_child(&long, "qSOFA", None);
     map.add_child(&root, "Antibioticoterapia empírica de amplo espectro iniciada na primeira hora após o reconhecimento", None);
-    let doc = Document { map, path: None, dirty: false };
+    let doc = Document { map, path: None, dirty: false, disk: None };
     LocalApp::for_test(
         craft_window::Frame::Desktop,
         Prefs { language: "en".into(), theme: ThemeMode::Light.id().to_string(), check_updates_at_startup: true },

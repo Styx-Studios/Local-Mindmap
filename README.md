@@ -20,11 +20,20 @@ Local Mindmap was called Local Mind until version 1.3.0; the map files did not c
 
 A map is one `.tmind` file, wherever you put it. It is plain JSON: the map's `id`, `title`, `createdAt` and
 `updatedAt` (milliseconds) and a flat list of `nodes`. Every node names its `parentId`, and the root is the
-first node without one. A node may also carry `collapsed`, `color` (`#rrggbb`), `note`, `width`, `fontSize`
+first node without one. A file without `id`, `title`, `createdAt` or `updatedAt` opens too, and a save does not
+add the ones it lacked, except `updatedAt`, which every edit stamps. A node may also carry `collapsed`, `color` (`#rrggbb`), `note`, `width`, `fontSize`
 and, on the root's direct children, a `side` (`left`, `right`, `up` or `down`).
 
 A save writes a sibling file and renames it over the target, so an interrupted save leaves the previous file
 intact, and fields this build does not know are written back untouched. The dialogs also accept `.json`.
+
+Before a save writes over the map's own file, it checks that the file still holds what the app last read or
+wrote there (by content, not by date). If another program changed it meanwhile (a sync client, another editor,
+another window), nothing is written and the app asks: "Save a copy…" (Save As; the other version stays as it
+is and the window goes on with the copy), "Overwrite", or "Cancel". The same check runs before the save that a
+close, a New map or an Open asks for, and an agent's `file.save` is refused unless it says `overwrite`. A file
+that was deleted or moved away is written again, and the app says so. The app does not watch the file while
+the map is open: a change made by another program shows up only when you save, and there is no reload.
 
 ## What it does
 

@@ -12,7 +12,7 @@ use crate::edit::{self, Editor};
 const FIXTURE: &str = include_str!("../../../crates/io/tests/fixtures/sepse.tmind");
 
 fn editor() -> Editor {
-    let doc = Document { map: localmindmap_io::parse(FIXTURE).expect("the fixture opens"), path: None, dirty: false };
+    let doc = Document { map: localmindmap_io::parse(FIXTURE).expect("the fixture opens"), path: None, dirty: false, disk: None };
     Editor::new(doc)
 }
 

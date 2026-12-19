@@ -28,7 +28,7 @@ fn document() -> Document {
     map.add_child(&long, "Pontuação SOFA calculada a cada oito horas durante toda a internação na unidade de terapia intensiva", None);
     map.add_child(&long, "qSOFA", None);
     map.add_child(&root, "Antibioticoterapia empírica de amplo espectro iniciada na primeira hora após o reconhecimento", None);
-    Document { map, path: Some("C:\\Users\\qa\\Documentos\\mapas\\protocolo-de-sepse-hospital-universitario.tmind".into()), dirty: false }
+    Document { map, path: Some("C:\\Users\\qa\\Documentos\\mapas\\protocolo-de-sepse-hospital-universitario.tmind".into()), dirty: false, disk: None }
 }
 
 fn prefs(language: &str, mode: ThemeMode) -> Prefs {
@@ -543,7 +543,7 @@ fn a_widget_outside_the_map_area_does_not_mute_the_map() {
 #[test]
 fn the_shell_windows_fit_the_narrow_window() {
     for (frame_name, frame) in frames() {
-        for what in [Shell::About, Shell::Settings, Shell::Palette, Shell::Unsaved, Shell::Recover] {
+        for what in [Shell::About, Shell::Settings, Shell::Palette, Shell::Unsaved, Shell::Recover, Shell::Conflict] {
             for (language, mode, theme) in [("en", ThemeMode::Dark, "dark"), ("pt-br", ThemeMode::Light, "light")] {
                 for size in [NARROW, MEDIUM] {
                     let mut app = app(frame.clone(), language, mode);
@@ -626,6 +626,7 @@ fn tab_reaches_every_control() {
         ("command palette", Box::new(|app| app.show_for_test(Shell::Palette))),
         ("unsaved changes", Box::new(|app| app.show_for_test(Shell::Unsaved))),
         ("recover a copy", Box::new(|app| app.show_for_test(Shell::Recover))),
+        ("file changed on disk", Box::new(|app| app.show_for_test(Shell::Conflict))),
         ("help", editor(|e, _| e.help_open = true)),
         ("note", editor(|e, id| e.open_note(id))),
         ("move to", editor(|e, id| e.open_move_to(id))),

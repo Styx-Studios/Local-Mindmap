@@ -121,7 +121,14 @@ impl MindMap {
     pub fn new(title: impl Into<String>, root_text: impl Into<String>) -> Self {
         let now = now_ms();
         let root = MindNode::new(new_id(), root_text, None);
-        Self { id: Some(new_id()), title: Some(title.into()), nodes: vec![root], created_at: Some(now), updated_at: Some(now), extra: BTreeMap::new() }
+        Self {
+            id: Some(new_id()),
+            title: Some(title.into()),
+            nodes: vec![root],
+            created_at: Some(now),
+            updated_at: Some(now),
+            extra: BTreeMap::new(),
+        }
     }
 
     /// The title, empty when the file has none.

@@ -189,3 +189,9 @@
 	Could not reach the provider. Check the address and the network.	プロバイダーに接続できませんでした。アドレスとネットワークを確認してください。
 	The provider answered with an error.	プロバイダーがエラーを返しました。
 	Details	詳細
+	{name} was no longer on disk: it was written again.	{name} はディスク上にありませんでした。もう一度書き込みました。
+	The file changed on disk	ファイルがディスク上で変更されました
+	{name} was changed by another program after this window opened or saved it. Saving here would replace those changes.	このウィンドウで開いた後、または保存した後に、別のプログラムが {name} を変更しました。ここで保存するとその変更は置き換えられます。
+	Save a copy keeps the other version as it is, and this window goes on with the copy.	コピーを保存すると、もう一方の版はそのまま残り、このウィンドウはコピーで作業を続けます。
+	Save a copy…	コピーを保存…
+	Overwrite	上書き

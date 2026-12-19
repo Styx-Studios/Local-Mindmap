@@ -57,16 +57,26 @@ impl LocalApp {
             return Err(format!("unknown command `{id}`: command_list lists what this app has"));
         }
         let args = catalogue::arguments(id, params)?;
+        // The person is deciding whether to write the map over a file another program changed: the
+        // map and its file stay as they are until the dialog is answered. Reading is fine.
+        if self.conflict_open() && id != "doc.inspect" {
+            return Err(format!(
+                "`{id}` waits: the window is asking whether to save over a file another program changed; try again once it is answered"
+            ));
+        }
         let outcome = match id {
             "file.new" => self.map(|editor, _| session::new_map(editor, opt(&args, "title"), opt(&args, "root"))),
             "file.open" => {
                 let path = arg(&args, id, "path")?;
                 self.map(|editor, roots| session::open(editor, roots, path))
             }
-            "file.save" => self.map(|editor, roots| session::save(editor, roots, opt(&args, "path"))),
+            "file.save" => {
+                let overwrite = args.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
+                self.map(|editor, roots| session::save(editor, roots, opt(&args, "path"), overwrite))
+            }
             "file.save_as" => {
                 let path = arg(&args, id, "path")?;
-                self.map(|editor, roots| session::save(editor, roots, Some(path)))
+                self.map(|editor, roots| session::save(editor, roots, Some(path), true))
             }
             "file.export.0" | "file.export.1" | "file.export.2" | "file.export.3" => {
                 let Some(kind) = export_kind(id) else { return Err(format!("`{id}` has no export format")) };
@@ -112,6 +122,12 @@ impl LocalApp {
             self.error = None;
         }
         outcome
+    }
+
+    /// One command of the control channel, as an agent sends it.
+    #[cfg(test)]
+    pub(crate) fn live_exec_for_test(&mut self, ctx: &egui::Context, id: &str, params: &Value) -> Result<Value, String> {
+        self.live_exec(ctx, id, params)
     }
 
     /// Run `f` on the app's editor with the automation roots in hand: the fields are borrowed apart

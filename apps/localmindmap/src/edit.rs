@@ -85,10 +85,13 @@ pub struct Editor {
     /// takes the keyboard away from the map, what is drawn outside it does not.
     area: Rect,
     /// Something drawn over the map has the keyboard (the window's palette, Settings, About, the
-    /// unsaved-changes prompt, the update prompt):
+    /// unsaved-changes prompt, the file-changed dialog, the update prompt):
     /// the map's own keys stay off until the window clears it. Set by the window every frame,
     /// before `ui`.
     pub keys_suspended: bool,
+    /// The window holds the map still (a dialog asks about saving it): the AI's answers wait in
+    /// their channel and are applied once it is released.
+    pub hold_map: bool,
 }
 
 /// The inline text field over a card.
@@ -149,6 +152,7 @@ impl Editor {
             map_widgets: [Id::NULL; 2],
             area: Rect::NOTHING,
             keys_suspended: false,
+            hold_map: false,
         }
     }
 
@@ -531,7 +535,9 @@ impl Editor {
         // The AI polls its worker, then draws its strip and dialogs over the map. This stays after
         // `keyboard()`: the Connections fields give the focus up on Enter while handling it, and
         // running after the map, that Enter never reaches `keyboard()` in the frame it was typed.
-        self.ai_tick();
+        if !self.hold_map {
+            self.ai_tick();
+        }
         self.ai_tick_models();
         crate::ai::ui(ui, self);
         self.area = ui.min_rect();

@@ -20,8 +20,10 @@ use crate::prefs::Prefs;
 use crate::recovery::{self, Recovery};
 use crate::suite_entry::APP;
 use crate::tl;
+use conflict::Then;
 
 mod commands;
+mod conflict;
 
 /// The extensions the open/save dialogs offer. `json` is what the original app also accepted, and
 /// its maps are plain JSON, so a `.json` a user renamed by hand still opens.
@@ -29,7 +31,7 @@ const MAP_EXTENSIONS: &[&str] = &["tmind", "json"];
 
 /// What a pending file-picker answer is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Pending {
+pub(crate) enum Pending {
     Open,
     SaveAs,
     /// Write the map in this export format to the chosen file.
@@ -38,7 +40,7 @@ enum Pending {
 
 /// What replaces the open map, held while the unsaved-changes prompt asks about the current one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Replace {
+pub(crate) enum Replace {
     New,
     /// Ask which map to open (the picker comes after the answer).
     Open,
@@ -55,6 +57,8 @@ pub(crate) enum Shell {
     Palette,
     Unsaved,
     Recover,
+    /// The dialog of a save whose file changed on disk.
+    Conflict,
 }
 
 pub struct LocalApp {
@@ -85,6 +89,16 @@ pub struct LocalApp {
     replace_after_save: Option<Replace>,
     /// The last failure, shown until dismissed: a map that could not be read must say so.
     pub(crate) error: Option<String>,
+    /// Something the person should know that is not a failure (a deleted file written again), shown
+    /// in the same strip until dismissed.
+    pub(crate) notice: Option<String>,
+    /// A save held because the map's file changed on disk: the dialog is up while it is set
+    /// (`conflict.rs`).
+    conflict: Option<conflict::Conflict>,
+    /// The `Esc` of this frame, taken by the window's shortcuts for that dialog.
+    conflict_escape: bool,
+    /// The keyboard to give back after that dialog went.
+    refocus: Option<egui::Id>,
     /// The title currently on the window, so it is only sent when it changes.
     window_title: String,
     /// The control channel of `--control PORT` (agents and scripts), when the app was started with it.
@@ -133,6 +147,10 @@ impl LocalApp {
             replace: None,
             replace_after_save: None,
             error: None,
+            notice: None,
+            conflict: None,
+            conflict_escape: false,
+            refocus: None,
             window_title: String::new(),
             control: None,
             roots: None,
@@ -186,7 +204,7 @@ impl LocalApp {
     /// The question about the first copy a crashed window left (drawn over everything, like the
     /// unsaved-changes prompt, which it never shares the screen with).
     fn recovery_prompt(&mut self, ui: &mut egui::Ui) {
-        if self.close.is_confirming() || self.replace.is_some() {
+        if self.close.is_confirming() || self.replace.is_some() || self.conflict.is_some() {
             return;
         }
         let Some(found) = self.offers.front() else { return };
@@ -216,7 +234,9 @@ impl LocalApp {
     /// Opens a crashed window's copy as this window's map: unsaved, with the file it came from. This
     /// window's own copy is written before the old one is deleted, so the map is never without one.
     fn recover(&mut self, found: recovery::Found) {
-        self.editor.replace(Document { map: found.map, path: found.path, dirty: true });
+        // The stamp the crashed window had of the file comes along: the next save checks the file
+        // against it, as that window would have.
+        self.editor.replace(Document { map: found.map, path: found.path, dirty: true, disk: found.disk });
         self.pending = None;
         let Some(store) = &mut self.recovery else {
             self.offers.clear();
@@ -478,11 +498,18 @@ impl LocalApp {
         ui.add_space(4.0);
         ui.separator();
 
-        if let Some(error) = self.error.clone() {
+        if self.error.is_some() || self.notice.is_some() {
+            let (error, notice) = (self.error.clone(), self.notice.clone());
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(ui.visuals().error_fg_color, error);
+                if let Some(error) = error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                if let Some(notice) = notice {
+                    ui.label(notice);
+                }
                 if ui.button(tl!("Dismiss")).clicked() {
                     self.error = None;
+                    self.notice = None;
                 }
             });
             ui.separator();
@@ -497,7 +524,12 @@ impl LocalApp {
             return;
         }
 
-        self.editor.ui(ui);
+        // A save may have put the file-changed dialog up in this frame (the toolbar's Save): the map
+        // then takes no key, no click and no AI answer until it is answered (see `conflict.rs`).
+        let held = self.conflict.is_some();
+        self.editor.keys_suspended |= held;
+        self.editor.hold_map = held;
+        ui.add_enabled_ui(!held, |ui| self.editor.ui(ui));
     }
 
     /// New map: a map with unsaved changes asks first.
@@ -532,12 +564,13 @@ impl LocalApp {
         self.editor.replace(edit::new_document());
         self.pending = None;
         self.error = None;
+        self.notice = None;
     }
 
     /// The unsaved-changes prompt for New map, Open or a dropped file: Save (then replace, once
     /// the file is written), Don't save (replace now) or Cancel (keep the map).
     fn replace_prompt(&mut self, ui: &mut egui::Ui) {
-        if self.replace.is_none() || self.close.is_confirming() {
+        if self.replace.is_none() || self.close.is_confirming() || self.conflict.is_some() {
             return;
         }
         let Some(choice) = close::prompt(ui) else { return };
@@ -547,11 +580,7 @@ impl LocalApp {
             close::Choice::Cancel => {}
             close::Choice::Discard => self.do_replace(&ctx, what),
             close::Choice::Save => match self.editor.doc.path.clone() {
-                Some(path) => {
-                    if self.save_to(&path) {
-                        self.do_replace(&ctx, what);
-                    }
-                }
+                Some(path) => self.save_own(&ctx, path, Then::Replace(what)),
                 None => {
                     self.replace_after_save = Some(what);
                     self.ask_save_as(&ctx);
@@ -608,21 +637,20 @@ impl LocalApp {
         }
     }
 
-    /// Save, asking for a path the first time.
+    /// Save, asking for a path the first time. The map's own file is checked first (`conflict.rs`).
     fn save(&mut self, ctx: &egui::Context) {
         match self.editor.doc.path.clone() {
-            Some(path) => {
-                self.save_to(&path);
-            }
+            Some(path) => self.save_own(ctx, path, Then::Stay),
             None => self.ask_save_as(ctx),
         }
     }
 
+    /// Writes the map to `path` whatever the file holds: a file the person picked in Save As (the
+    /// picker asks before replacing one), or Overwrite in the file-changed dialog.
     fn save_to(&mut self, path: &Path) -> bool {
         match self.editor.doc.save(path) {
             Ok(()) => {
-                self.editor.mark_saved();
-                self.error = None;
+                self.after_write();
                 true
             }
             Err(e) => {
@@ -632,9 +660,21 @@ impl LocalApp {
         }
     }
 
+    /// The map was just written to its file: the unsaved mark and the strip's old message go.
+    fn after_write(&mut self) {
+        self.editor.mark_saved();
+        self.error = None;
+        self.notice = None;
+    }
+
     /// A close was requested (the window's button, File → Quit, or the update restart). A dirty map
     /// shows the unsaved-changes prompt instead of closing; the OS close is cancelled by the caller.
+    /// While the file-changed dialog is up the request is dropped: that dialog is the one decision
+    /// on screen, and the window stays.
     fn request_close(&mut self, ctx: &egui::Context) {
+        if self.conflict.is_some() {
+            return;
+        }
         if self.close.request(self.editor.doc.dirty) {
             // The modal asks; the window stays.
             return;
@@ -645,12 +685,7 @@ impl LocalApp {
     /// "Save" in the unsaved-changes prompt: save to the known path, or ask for one first.
     fn save_for_close(&mut self, ctx: &egui::Context) {
         match self.editor.doc.path.clone() {
-            Some(path) => {
-                let ok = self.save_to(&path);
-                if self.close.saved(ok) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
+            Some(path) => self.save_own(ctx, path, Then::Close),
             None => {
                 self.ask_save_as(ctx);
                 if self.pending != Some(Pending::SaveAs) {
@@ -663,7 +698,7 @@ impl LocalApp {
 
     /// The unsaved-changes modal, drawn last so it sits above everything.
     fn close_prompt(&mut self, ui: &mut egui::Ui) {
-        if !self.close.is_confirming() {
+        if !self.close.is_confirming() || self.conflict.is_some() {
             return;
         }
         let Some(choice) = close::prompt(ui) else { return };
@@ -680,6 +715,7 @@ impl LocalApp {
             Ok(doc) => {
                 self.editor.replace(doc);
                 self.error = None;
+                self.notice = None;
             }
             Err(e) => self.error = Some(i18n::tr_fmt("the map could not be opened: {error}", &[("error", &e.to_string())])),
         }
@@ -696,8 +732,19 @@ impl LocalApp {
         }
     }
 
-    /// The file commands. The map's own keys (arrows, Tab, Enter, undo) are the editor's.
+    /// The file commands. The map's own keys (arrows, Tab, Enter, undo) are the editor's. While the
+    /// file-changed dialog is up they wait, and `Esc` is the dialog's.
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.conflict.is_some() {
+            self.conflict_escape = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            return;
+        }
+        self.conflict_escape = false;
+        // The other questions (save before closing or replacing the map, recover a crashed copy) are
+        // modal too: the window's shortcuts wait for their answer. Their `Esc` stays theirs.
+        if self.close.is_confirming() || self.replace.is_some() || !self.offers.is_empty() {
+            return;
+        }
         let (new, open, save, save_as) = ctx.input(|i| {
             let command = i.modifiers.command;
             (
@@ -725,6 +772,10 @@ impl LocalApp {
 
     /// A map dropped on the window opens, like a file passed on the command line.
     fn take_dropped_files(&mut self, ctx: &egui::Context) {
+        // Not while the file-changed dialog is up: it would put a second question on screen.
+        if self.conflict.is_some() {
+            return;
+        }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if let Some(path) = dropped.into_iter().next() {
             self.replace_map(Some(ctx), Replace::Path(path));
@@ -901,11 +952,41 @@ impl eframe::App for LocalApp {
             }
         }
 
-        // The window wants to close: a dirty map cancels the close and shows the prompt.
-        if ctx.input(|i| i.viewport().close_requested()) && self.close.request(self.editor.doc.dirty) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.os_close_request(ctx);
+        }
+        self.take_picker_answers(ctx);
+        self.shortcuts(ctx);
+        self.take_dropped_files(ctx);
+        self.sync_window_title(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+
+    /// The window is going away normally (a clean map, or "Don't save"): no recovery copy stays.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.shutdown_recovery();
+    }
+}
+
+impl LocalApp {
+    /// The window wants to close (its X, `Alt+F4`, the taskbar): a dirty map cancels the close and
+    /// shows the prompt; with the file-changed dialog up the close is cancelled and the dialog stays.
+    fn os_close_request(&mut self, ctx: &egui::Context) {
+        if self.conflict.is_some() || self.close.request(self.editor.doc.dirty) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
+    }
 
+    /// The answers of the file pickers, and the actions that waited for them. An answer that arrives
+    /// while the file-changed dialog is up waits for it: it would save or replace the map the person is
+    /// deciding about.
+    fn take_picker_answers(&mut self, ctx: &egui::Context) {
+        if self.conflict.is_some() {
+            return;
+        }
         for picked in self.pickers.take() {
             let pending = self.pending.take();
             match picked {
@@ -936,19 +1017,6 @@ impl eframe::App for LocalApp {
             self.close.picker_cancelled();
             self.replace_after_save = None;
         }
-
-        self.shortcuts(ctx);
-        self.take_dropped_files(ctx);
-        self.sync_window_title(ctx);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.draw(ui);
-    }
-
-    /// The window is going away normally (a clean map, or "Don't save"): no recovery copy stays.
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.shutdown_recovery();
     }
 }
 
@@ -976,6 +1044,10 @@ impl LocalApp {
             replace: None,
             replace_after_save: None,
             error: None,
+            notice: None,
+            conflict: None,
+            conflict_escape: false,
+            refocus: None,
             window_title: String::new(),
             control: None,
             roots: None,
@@ -1005,7 +1077,11 @@ impl LocalApp {
                     path: Some("C:\\Users\\qa\\Documentos\\mapas\\protocolo-de-sepse-hospital-universitario.tmind".into()),
                     taken_at: recovery::now_secs().saturating_sub(600),
                     map,
+                    disk: None,
                 });
+            }
+            Shell::Conflict => {
+                self.raise_conflict_for_test("C:\\Users\\qa\\Documentos\\mapas\\protocolo-de-sepse-hospital-universitario.tmind".into())
             }
         }
     }
@@ -1029,6 +1105,18 @@ impl LocalApp {
     #[cfg(test)]
     pub(crate) fn language(&self) -> String {
         self.prefs.language.clone()
+    }
+
+    /// The interface language of a test window (nothing is saved: `persist` is off).
+    #[cfg(test)]
+    pub(crate) fn set_language_for_test(&mut self, code: &str) {
+        self.prefs.language = code.to_string();
+    }
+
+    /// Whether the close guard let the window close.
+    #[cfg(test)]
+    pub(crate) fn close_allowed_for_test(&self) -> bool {
+        self.close.is_allowed()
     }
 
     #[cfg(test)]
@@ -1101,8 +1189,27 @@ impl LocalApp {
     /// an `eframe::Frame`, which the headless tests do not have).
     #[cfg(test)]
     pub(crate) fn window_input_for_test(&mut self, ctx: &egui::Context) {
+        self.take_picker_answers(ctx);
         self.shortcuts(ctx);
         self.take_dropped_files(ctx);
+    }
+
+    /// A close asked by the app itself (File > Exit, the updater closing to install).
+    #[cfg(test)]
+    pub(crate) fn request_close_for_test(&mut self, ctx: &egui::Context) {
+        self.request_close(ctx);
+    }
+
+    /// The window's close request (its X), as `logic` handles it.
+    #[cfg(test)]
+    pub(crate) fn os_close_request_for_test(&mut self, ctx: &egui::Context) {
+        self.os_close_request(ctx);
+    }
+
+    /// The file pickers of a test window: they never show a dialog (see `Pickers`).
+    #[cfg(test)]
+    pub(crate) fn pickers_for_test(&self) -> &Pickers {
+        &self.pickers
     }
 
     #[cfg(test)]
@@ -1136,6 +1243,7 @@ impl LocalApp {
             || self.about_open
             || self.close.is_confirming()
             || self.replace.is_some()
+            || self.conflict.is_some()
             || !self.offers.is_empty()
             || self.updater.prompt_open();
         egui::CentralPanel::default_margins().show(ui, |ui| self.page(ui));
@@ -1163,6 +1271,12 @@ impl LocalApp {
         self.close_prompt(ui);
         self.replace_prompt(ui);
         self.recovery_prompt(ui);
+        // After the prompts: their Save may be the one that found the file changed on disk.
+        self.give_back_focus(ui);
+        self.conflict_dialog(ui);
+        if self.refocus.is_some() {
+            ui.ctx().request_repaint();
+        }
         // After everything that can edit, save or replace the map this frame.
         self.keep_recovery_copy(ui.ctx());
     }

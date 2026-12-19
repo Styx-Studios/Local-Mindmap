@@ -18,6 +18,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use localmindmap_io::Stamp;
 use localmindmap_model::MindMap;
 use serde::{Deserialize, Serialize};
 
@@ -39,8 +40,19 @@ struct CopyOut<'a> {
     version: u32,
     pid: u32,
     path: Option<&'a Path>,
+    /// What `path` held when the window last read or wrote it, so a save after the recovery still
+    /// checks the file against it (`Document::disk`). Left out when the window did not know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disk: Option<DiskStamp>,
     taken_at: u64,
     map: &'a MindMap,
+}
+
+/// A [`Stamp`] as a copy keeps it.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct DiskStamp {
+    len: u64,
+    hash: u64,
 }
 
 /// A copy as it is read.
@@ -49,6 +61,9 @@ struct CopyOut<'a> {
 struct CopyIn {
     version: u32,
     path: Option<PathBuf>,
+    /// Absent in a copy written before the field existed (or by a window that did not know).
+    #[serde(default)]
+    disk: Option<DiskStamp>,
     taken_at: u64,
     map: MindMap,
 }
@@ -60,6 +75,8 @@ pub struct Found {
     pub id: String,
     /// The file the map came from, `None` for a map that was never saved.
     pub path: Option<PathBuf>,
+    /// What that file held when the crashed window last read or wrote it (`None`: not known).
+    pub disk: Option<Stamp>,
     /// When it was taken, in seconds since the Unix epoch.
     pub taken_at: u64,
     pub map: MindMap,
@@ -140,7 +157,8 @@ impl Store {
             match read_copy(&path) {
                 Ok(copy) => {
                     self.held.insert(id.clone(), lock);
-                    scan.found.push(Found { id, path: copy.path, taken_at: copy.taken_at, map: copy.map });
+                    let disk = copy.disk.map(|d| Stamp { len: d.len, hash: d.hash });
+                    scan.found.push(Found { id, path: copy.path, disk, taken_at: copy.taken_at, map: copy.map });
                 }
                 Err(e) => {
                     log::warn!("recovery: {} could not be read ({e}); it is kept aside", path.display());
@@ -198,9 +216,17 @@ impl Store {
         }
     }
 
-    /// Writes this session's copy of `map`: a temporary file, synced, renamed over the last copy.
+    /// Writes this session's copy of `map` without a disk stamp (the tests' shorthand).
+    #[cfg(test)]
     pub fn write(&self, map: &MindMap, path: Option<&Path>, taken_at: u64) -> io::Result<()> {
-        let copy = CopyOut { version: FORMAT, pid: std::process::id(), path, taken_at, map };
+        self.write_copy(map, path, None, taken_at)
+    }
+
+    /// Writes this session's copy of `map` (from `path`, which held `disk`): a temporary file,
+    /// synced, renamed over the last copy.
+    pub fn write_copy(&self, map: &MindMap, path: Option<&Path>, disk: Option<Stamp>, taken_at: u64) -> io::Result<()> {
+        let disk = disk.map(|d| DiskStamp { len: d.len, hash: d.hash });
+        let copy = CopyOut { version: FORMAT, pid: std::process::id(), path, disk, taken_at, map };
         let bytes = serde_json::to_vec(&copy).map_err(io::Error::other)?;
         static N: AtomicU64 = AtomicU64::new(0);
         let temp = self.root.join(format!("{}.{}.tmp", self.id, N.fetch_add(1, Ordering::Relaxed)));

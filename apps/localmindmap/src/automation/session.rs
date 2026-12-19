@@ -18,7 +18,7 @@ use localmindmap_model::Side;
 use serde_json::{Value, json};
 
 use super::catalogue;
-use crate::doc::Document;
+use crate::doc::{Document, Saved};
 use crate::edit::{self, Editor, ExportKind};
 
 /// Most nodes `doc.inspect` lists unless asked for more (0 lists all).
@@ -82,12 +82,13 @@ impl Session {
         let text =
             |key: &str| -> Result<&str, String> { args.get(key).and_then(Value::as_str).ok_or_else(|| format!("`{id}`: `{key}` must be a string")) };
         let optional = |key: &str| args.get(key).and_then(Value::as_str);
+        let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(false);
         let editor = &mut self.editor;
         match id {
             "file.new" => new_map(editor, optional("title"), optional("root")),
             "file.open" => open(editor, self.roots.as_ref(), text("path")?),
-            "file.save" => save(editor, self.roots.as_ref(), optional("path")),
-            "file.save_as" => save(editor, self.roots.as_ref(), Some(text("path")?)),
+            "file.save" => save(editor, self.roots.as_ref(), optional("path"), flag("overwrite")),
+            "file.save_as" => save(editor, self.roots.as_ref(), Some(text("path")?), true),
             "file.export.0" => export(editor, self.roots.as_ref(), ExportKind::Markdown, text("path")?),
             "file.export.1" => export(editor, self.roots.as_ref(), ExportKind::Html, text("path")?),
             "file.export.2" => export(editor, self.roots.as_ref(), ExportKind::Svg, text("path")?),
@@ -150,16 +151,40 @@ pub fn open(editor: &mut Editor, roots: Option<&Roots>, path: &str) -> Result<Va
 }
 
 /// Write the map (`file.save` / `file.save_as`): to `path`, or to the file it came from.
-pub fn save(editor: &mut Editor, roots: Option<&Roots>, path: Option<&str>) -> Result<Value, String> {
+///
+/// A save to the map's own file checks it first, as the window's Save does: when another program
+/// changed it since the map was opened or last saved, nothing is written and the reply says so,
+/// unless `overwrite` is set. `file.save_as` names its file on purpose and writes whatever it holds
+/// (the window's Save As picker asks before replacing a file). A deleted own file is written again,
+/// and the reply says `recreated`.
+pub fn save(editor: &mut Editor, roots: Option<&Roots>, path: Option<&str>, overwrite: bool) -> Result<Value, String> {
     let target: PathBuf = match path {
         Some(path) => PathBuf::from(clean(path)),
         None => editor.doc.path.clone().ok_or("the map has no file yet: give `path` (Save As asks for one, too)")?,
     };
     let shown = display(&target);
     check(roots, &shown, Access::Write)?;
-    editor.doc.save(&target).map_err(|e| format!("{shown}: {e}"))?;
+    let mut recreated = false;
+    if editor.doc.is_own_file(&target) && !overwrite {
+        match editor.doc.save_checked(&target).map_err(|e| format!("{shown}: {e}"))? {
+            Saved::Written => {}
+            Saved::Recreated => recreated = true,
+            Saved::Changed => {
+                return Err(format!(
+                    "{shown}: the file changed on disk since the map was opened or last saved, so nothing was written; \
+                     save with `overwrite: true` to replace it, or with `file.save_as` to another file"
+                ));
+            }
+        }
+    } else {
+        editor.doc.save(&target).map_err(|e| format!("{shown}: {e}"))?;
+    }
     editor.mark_saved();
-    Ok(json!({"path": shown, "state": state(editor)}))
+    let mut reply = json!({"path": shown, "state": state(editor)});
+    if recreated {
+        reply["recreated"] = json!(true);
+    }
+    Ok(reply)
 }
 
 /// Write the map in `kind` to `path` (`file.export.*`), atomically, as a map is written.
