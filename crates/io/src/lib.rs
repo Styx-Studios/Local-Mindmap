@@ -206,6 +206,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Each of the map's `id`, `title`, `createdAt` and `updatedAt` is optional on its own: a file
+    /// without it opens, and saving it back adds nothing and keeps the others as they were.
+    #[test]
+    fn each_map_field_is_optional_on_its_own() {
+        let full = r#"{"id":"m","title":"t","createdAt":1,"updatedAt":2,"nodes":[{"id":"r","text":"R","parentId":null}]}"#;
+        let value: serde_json::Value = serde_json::from_str(full).expect("json");
+        for missing in ["id", "title", "createdAt", "updatedAt"] {
+            let mut cut = value.clone();
+            cut.as_object_mut().expect("object").remove(missing);
+            let text = serde_json::to_string(&cut).expect("json");
+            let map = parse(&text).unwrap_or_else(|e| panic!("without {missing}: {e}"));
+            let back: serde_json::Value = serde_json::from_str(&to_json(&map).expect("serialize")).expect("json");
+            assert_eq!(back, cut, "without {missing}, the save is not the file");
+        }
+    }
+
     #[test]
     fn a_suggested_name_is_safe_on_both_platforms() {
         assert_eq!(suggested_name("Meu mapa"), "Meu mapa.tmind");
