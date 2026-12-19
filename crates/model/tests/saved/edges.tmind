@@ -1,0 +1,34 @@
+{
+  "id": "m",
+  "nodes": [
+    {
+      "id": "r",
+      "text": "Raiz – ação",
+      "parentId": null,
+      "width": 0.1,
+      "zz": [
+        1.0,
+        -0.0,
+        0.30000000000000004
+      ]
+    },
+    {
+      "id": "c",
+      "text": "C",
+      "parentId": "r",
+      "fontSize": 14.0
+    }
+  ],
+  "createdAt": 1700000000000,
+  "meta": {
+    "e": 1e+300,
+    "f": 0.1,
+    "g": 1.0,
+    "h": -0.0,
+    "max": 18446744073709551615,
+    "over": 12345678901234567890
+  },
+  "title": null,
+  "updatedAt": null,
+  "zeta": 2
+}

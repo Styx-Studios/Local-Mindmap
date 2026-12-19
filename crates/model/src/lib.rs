@@ -99,6 +99,8 @@ impl MindNode {
 /// The (de)serialization is written by hand for one reason: an explicit `null` in `id`, `title`,
 /// `createdAt` or `updatedAt` reads as `None` and is kept in [`MindMap::extra`], so the save writes the
 /// `null` back (a derived one would drop the key). A value set later wins over the kept `null`.
+/// Otherwise it behaves as the derived one did: a repeated key is refused (a repeated unknown key
+/// keeps its last value), an error says where it is, and the fields are written in the same order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MindMap {
     /// `None` when the file has no `id` (it stays out of the file on save).
@@ -149,33 +151,90 @@ impl Serialize for MindMap {
 
 impl<'de> Deserialize<'de> for MindMap {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error;
-        let mut object = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
-        let mut extra = BTreeMap::new();
-        let nodes = object.remove("nodes").ok_or_else(|| D::Error::missing_field("nodes"))?;
-        let nodes = serde_json::from_value(nodes).map_err(|e| D::Error::custom(format!("nodes: {e}")))?;
-        let id = optional(&mut object, &mut extra, "id")?;
-        let title = optional(&mut object, &mut extra, "title")?;
-        let created_at = optional(&mut object, &mut extra, "createdAt")?;
-        let updated_at = optional(&mut object, &mut extra, "updatedAt")?;
-        extra.extend(object);
-        Ok(Self { id, title, nodes, created_at, updated_at, extra })
+        deserializer.deserialize_map(MapVisitor)
     }
 }
 
-/// One of the map's optional fields: absent or `null` is `None`, and a `null` is kept in `extra`.
-fn optional<T: serde::de::DeserializeOwned, E: serde::de::Error>(
-    object: &mut serde_json::Map<String, serde_json::Value>,
-    extra: &mut BTreeMap<String, serde_json::Value>,
-    key: &str,
-) -> Result<Option<T>, E> {
-    match object.remove(key) {
-        None => Ok(None),
-        Some(serde_json::Value::Null) => {
-            extra.insert(key.to_string(), serde_json::Value::Null);
-            Ok(None)
+/// Reads the map's object key by key, straight from the text, so an error inside `nodes` keeps its
+/// line and column. A key the object repeats is refused, as the derived reader did for the known
+/// keys; a repeated unknown key keeps its last value, as the derived reader's flattened map did.
+struct MapVisitor;
+
+impl<'de> serde::de::Visitor<'de> for MapVisitor {
+    type Value = MindMap;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a mind map object")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut object: A) -> Result<MindMap, A::Error> {
+        use serde::de::Error;
+        let mut nodes: Option<Vec<MindNode>> = None;
+        let (mut id, mut title) = (Field::Absent, Field::Absent);
+        let (mut created_at, mut updated_at) = (Field::Absent, Field::Absent);
+        let mut extra = BTreeMap::new();
+        while let Some(key) = object.next_key::<String>()? {
+            match key.as_str() {
+                "nodes" => {
+                    if nodes.is_some() {
+                        return Err(A::Error::duplicate_field("nodes"));
+                    }
+                    nodes = Some(object.next_value()?);
+                }
+                "id" => id.read(&mut object, "id")?,
+                "title" => title.read(&mut object, "title")?,
+                "createdAt" => created_at.read(&mut object, "createdAt")?,
+                "updatedAt" => updated_at.read(&mut object, "updatedAt")?,
+                _ => {
+                    let value = object.next_value()?;
+                    extra.insert(key, value);
+                }
+            }
         }
-        Some(value) => serde_json::from_value(value).map(Some).map_err(|e| E::custom(format!("{key}: {e}"))),
+        let nodes = nodes.ok_or_else(|| A::Error::missing_field("nodes"))?;
+        Ok(MindMap {
+            id: id.take("id", &mut extra),
+            title: title.take("title", &mut extra),
+            nodes,
+            created_at: created_at.take("createdAt", &mut extra),
+            updated_at: updated_at.take("updatedAt", &mut extra),
+            extra,
+        })
+    }
+}
+
+/// One of the map's optional fields as the object had it: absent, an explicit `null`, or a value.
+enum Field<T> {
+    Absent,
+    Null,
+    Value(T),
+}
+
+impl<T> Field<T> {
+    fn read<'de, A: serde::de::MapAccess<'de>>(&mut self, object: &mut A, key: &'static str) -> Result<(), A::Error>
+    where
+        T: Deserialize<'de>,
+    {
+        if !matches!(self, Field::Absent) {
+            return Err(<A::Error as serde::de::Error>::duplicate_field(key));
+        }
+        *self = match object.next_value::<Option<T>>()? {
+            None => Field::Null,
+            Some(value) => Field::Value(value),
+        };
+        Ok(())
+    }
+
+    /// The value; a `null` is kept in `extra`, so the save writes it back.
+    fn take(self, key: &str, extra: &mut BTreeMap<String, serde_json::Value>) -> Option<T> {
+        match self {
+            Field::Absent => None,
+            Field::Null => {
+                extra.insert(key.to_string(), serde_json::Value::Null);
+                None
+            }
+            Field::Value(value) => Some(value),
+        }
     }
 }
 

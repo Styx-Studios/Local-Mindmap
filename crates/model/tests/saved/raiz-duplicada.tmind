@@ -1,0 +1,23 @@
+{
+  "id": "dup3r00t",
+  "title": "Duas raízes",
+  "nodes": [
+    {
+      "id": "R1",
+      "text": "Primeira",
+      "parentId": null
+    },
+    {
+      "id": "R2",
+      "text": "Segunda",
+      "parentId": null
+    },
+    {
+      "id": "F1",
+      "text": "Filha da primeira",
+      "parentId": "R1"
+    }
+  ],
+  "createdAt": 1,
+  "updatedAt": 2
+}
