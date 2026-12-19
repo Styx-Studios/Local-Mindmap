@@ -61,7 +61,8 @@ changing anything:** the rules below are the summary, not the whole.
 - **The map belongs to the user:** no field lost in the `.tmind` round-trip, no field added that the file
   did not have (`updatedAt` aside, which an edit stamps), no non-atomic write, and no save over a file another
   program changed without asking (`Document::save_checked`; the stamp of the file is kept by the recovery copy
-  too). Recovery copies live in the app's folder, never next to or over the user's file; tests point
+  too), no export over the map's own file, and no edits dropped by an Open answer that did not ask. The
+  `.tmind` bytes a save writes are fixed by `crates/model/tests/file_format.rs` (`tests/saved/`). Recovery copies live in the app's folder, never next to or over the user's file; tests point
   them at a temp dir (`attach_recovery_for_test` or `LOCALMINDMAP_RECOVERY_DIR`), never at the real folder. Proprietary format? Only `.tmind`, which is open and existed before this app.
 - **Disk:** on the maintainer's workstation the `target/` policy of `dev-notes` (`MEMORY.md` §4) applies; elsewhere, `cargo clean` when done.
 

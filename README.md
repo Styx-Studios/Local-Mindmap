@@ -21,7 +21,8 @@ Local Mindmap was called Local Mind until version 1.3.0; the map files did not c
 A map is one `.tmind` file, wherever you put it. It is plain JSON: the map's `id`, `title`, `createdAt` and
 `updatedAt` (milliseconds) and a flat list of `nodes`. Every node names its `parentId`, and the root is the
 first node without one. A file without `id`, `title`, `createdAt` or `updatedAt` opens too, and a save does not
-add the ones it lacked, except `updatedAt`, which every edit stamps. A node may also carry `collapsed`, `color` (`#rrggbb`), `note`, `width`, `fontSize`
+add the ones it lacked, except `updatedAt`, which every edit stamps. A file that repeats a key of the map
+(two `nodes`, two `title`s) is refused, with the line and column of the problem. A node may also carry `collapsed`, `color` (`#rrggbb`), `note`, `width`, `fontSize`
 and, on the root's direct children, a `side` (`left`, `right`, `up` or `down`).
 
 A save writes a sibling file and renames it over the target, so an interrupted save leaves the previous file
@@ -32,10 +33,12 @@ wrote there (by content, not by date). If another program changed it meanwhile (
 another window), nothing is written and the app asks: "Save a copy…" (Save As; the other version stays as it
 is and the window goes on with the copy), "Overwrite", or "Cancel". The same check runs before the save that a
 close, a New map or an Open asks for, and an agent's `file.save` to the map's own file (however the path is
-written: letter case on Windows, a relative path) is refused unless it says `overwrite`. A map recovered from a
+written: letter case on Windows, a relative path) is refused unless it says `overwrite`; an agent's export to the
+map's own file is refused. A map recovered from a
 copy that did not keep what its file held asks the same question, saying that the app cannot tell whether the
 file changed. A file that was deleted or moved away is written again, and the app says so. Text typed in a card
-and not confirmed yet is part of what a save writes. The app does not watch the file while
+and not confirmed yet is part of what a save writes. A map picked in the Open dialog after the map was
+edited asks about those edits first, as a dropped file does. The app does not watch the file while
 the map is open: a change made by another program shows up only when you save, and there is no reload.
 
 ## What it does

@@ -333,7 +333,11 @@ fn click_events(pos: egui::Pos2) -> [egui::Event; 3] {
 
 /// A click or a key that arrives in the same frame as the save that finds the file changed does not
 /// reach the map: the click on another card does not select it (Ctrl+S), and the Tab typed with the
-/// toolbar's Save creates no card.
+/// toolbar's Save creates no card. The events of each case go in ONE frame (`one_frame`).
+///
+/// What it guards: the map drawn held in that frame (`page`: disabled, keys suspended); without it the
+/// click selects the card and the test fails. What it does not: the frame's keys being dropped
+/// (`raise_conflict`) - the hold already keeps them from the map, so the test passes without that.
 #[test]
 fn the_frame_that_asks_gives_the_map_nothing() {
     let dir = scratch("frame");
@@ -834,8 +838,13 @@ fn save_confirms_the_draft_of_a_card_first() {
     }
 }
 
-/// A click on the toolbar or a menu in the same frame as the Ctrl+S that finds the file changed does
-/// nothing behind the dialog: no second question, no picker.
+/// A click on the toolbar in the same frame as the Ctrl+S that finds the file changed does nothing
+/// behind the dialog: no second question, no picker. The press and the release go in the frame of the
+/// Ctrl+S (`one_frame`); the pointer is moved there a frame before, as a real mouse is.
+///
+/// What it guards: the toolbar drawn disabled behind the dialog (`page`); without it New map puts a
+/// second question up and the test fails. What it does not: the menus and the top bar's buttons,
+/// disabled the same way; it clicks only the toolbar.
 #[test]
 fn the_frame_that_asks_gives_the_bars_nothing() {
     for button in ["New map", "Save As…", "Open…"] {

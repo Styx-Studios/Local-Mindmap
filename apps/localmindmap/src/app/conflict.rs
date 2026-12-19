@@ -22,12 +22,20 @@
 //! it), any file there counts as changed, and the dialog says the app cannot tell, not that it changed.
 //!
 //! The dialog is modal: egui's modal layer keeps the clicks from the window behind it, the map's keys
-//! are suspended, the window's shortcuts wait and its `Esc` is the dialog's Cancel. The frame that
-//! raises it drops its remaining keys and draws the map disabled, so nothing typed or clicked in that
-//! same frame lands on the map; the menus, the toolbar and the top bar's buttons are drawn disabled too,
-//! so a click of that frame starts nothing behind it. While it is up, the AI's answers and the file
+//! are suspended, the window's shortcuts wait and its `Esc` is the dialog's Cancel. The modal layer
+//! only takes effect from the next frame, so the frame that raises the dialog draws the map disabled
+//! (a click or a key of that frame does not land on it) and the toolbar disabled (a click there starts
+//! nothing behind it); the tests `the_frame_that_asks_*` fail without either. The menus and the top
+//! bar's buttons are disabled the same way, and that frame's remaining keys are dropped; no test
+//! covers those two (the dropped keys are a second guard behind the held map). While it is up, the AI's answers and the file
 //! pickers' answers wait (they would change the map the person is deciding about), and the control
-//! channel refuses commands that change the map or its file (reading and exporting go on).
+//! channel refuses commands that change the map or its file (reading and exporting go on; an export
+//! is never written over the map's own file).
+//!
+//! A picker answered behind the dialog is not an open picker. "Save a copy…" takes a Save As answer
+//! as the copy's file; writes an export answer, as it would have been written, and asks where the
+//! copy goes; and with a map picked to open, stays and says that map waits for this answer (it would
+//! replace the map being decided about). After the dialog that map asks about unsaved edits first.
 
 use std::path::PathBuf;
 
