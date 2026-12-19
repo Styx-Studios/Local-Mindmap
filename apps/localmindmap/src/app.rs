@@ -89,6 +89,9 @@ pub struct LocalApp {
     /// "Save" was picked in that prompt and the save-as picker is asking where: the replacement
     /// happens once the file is written.
     replace_after_save: Option<Replace>,
+    /// The map as it was when "Don't save" let the Open picker replace it: the map picked opens
+    /// without a second question only while the map is still that one.
+    open_over: Option<localmindmap_model::MindMap>,
     /// The last failure, shown until dismissed: a map that could not be read must say so.
     pub(crate) error: Option<String>,
     /// Something the person should know that is not a failure (a deleted file written again), shown
@@ -148,6 +151,7 @@ impl LocalApp {
             close: close::Guard::default(),
             replace: None,
             replace_after_save: None,
+            open_over: None,
             error: None,
             notice: None,
             conflict: None,
@@ -561,7 +565,11 @@ impl LocalApp {
         match what {
             Replace::New => self.new_blank(),
             Replace::Open => {
-                self.pick_map_to_open(ctx);
+                // A map with unsaved edits gets here only from "Don't save": those edits may go.
+                let agreed = self.editor.doc.dirty.then(|| self.editor.doc.map.clone());
+                if self.pick_map_to_open(ctx) {
+                    self.open_over = agreed;
+                }
             }
             Replace::Path(path) => self.open_path(path),
         }
@@ -1006,24 +1014,20 @@ impl LocalApp {
         if self.conflict.is_some() {
             return;
         }
+        self.use_picker_answers(ctx);
+    }
+
+    /// Acts on the pickers' answers, each as what its picker was asked for.
+    fn use_picker_answers(&mut self, ctx: &egui::Context) {
         for picked in self.pickers.take() {
             let pending = self.pending.take();
             match picked {
                 Picked::File(path) => match pending {
                     Some(Pending::SaveAs) => {
-                        let ok = self.save_to(&path);
-                        if self.close.saved(ok) {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        // A replacement that waited for this save goes ahead only if it wrote.
-                        if let Some(what) = self.replace_after_save.take()
-                            && ok
-                        {
-                            self.do_replace(ctx, what);
-                        }
+                        self.saved_as(ctx, &path);
                     }
                     Some(Pending::Export(kind)) => self.export_to(&path, kind),
-                    Some(Pending::Open) => self.open_path(path),
+                    Some(Pending::Open) => self.open_picked(ctx, path),
                     // An answer is only ever acted on as what its picker was asked for.
                     None => log::warn!("a file picker answered with nothing waiting for it; {} was not used", path.display()),
                 },
@@ -1033,10 +1037,40 @@ impl LocalApp {
         // for that save (a save-as the user backed out of must not close the window later).
         if !self.pickers.busy()
             && let Some(cancelled) = self.pending.take()
-            && cancelled == Pending::SaveAs
         {
-            self.close.picker_cancelled();
-            self.replace_after_save = None;
+            self.open_over = None;
+            if cancelled == Pending::SaveAs {
+                self.close.picker_cancelled();
+                self.replace_after_save = None;
+            }
+        }
+    }
+
+    /// The Save As picker's answer: writes there, then what waited for that save (a close, another
+    /// map) goes on if it wrote. Returns whether it wrote.
+    fn saved_as(&mut self, ctx: &egui::Context, path: &Path) -> bool {
+        let ok = self.save_to(path);
+        if self.close.saved(ok) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        // A replacement that waited for this save goes ahead only if it wrote.
+        if let Some(what) = self.replace_after_save.take()
+            && ok
+        {
+            self.do_replace(ctx, what);
+        }
+        ok
+    }
+
+    /// The Open picker's answer. The map may have been edited while the picker was open: unless
+    /// those edits were already let go ("Don't save" before the picker), it asks first, as a dropped
+    /// file does.
+    fn open_picked(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let agreed = self.open_over.take();
+        if self.editor.doc.dirty && agreed.as_ref() != Some(&self.editor.doc.map) {
+            self.replace_map(Some(ctx), Replace::Path(path));
+        } else {
+            self.open_path(path);
         }
     }
 }
@@ -1064,6 +1098,7 @@ impl LocalApp {
             close: close::Guard::default(),
             replace: None,
             replace_after_save: None,
+            open_over: None,
             error: None,
             notice: None,
             conflict: None,

@@ -197,3 +197,4 @@
 	Overwrite	Sobrescrever
 	{name} is on disk, and this window cannot tell whether another program changed it since the recovered copy was taken. Saving here could replace those changes.	{name} está no disco, e esta janela não tem como saber se outro programa o alterou depois que a cópia recuperada foi feita. Salvar aqui poderia substituir essas alterações.
 	A file dialog is already open. Finish it, then choose again.	Já há uma janela de arquivo aberta. Termine nela e escolha de novo.
+	The map you picked to open is waiting for this answer. Choose Overwrite or Cancel first.	O mapa que você escolheu abrir espera esta resposta. Escolha Sobrescrever ou Cancelar primeiro.

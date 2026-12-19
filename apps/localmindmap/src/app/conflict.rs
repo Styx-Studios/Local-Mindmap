@@ -31,8 +31,9 @@
 
 use std::path::PathBuf;
 
-use super::{LocalApp, Replace};
+use super::{LocalApp, Pending, Replace};
 use crate::doc::Saved;
+use crate::pickers::Picked;
 use crate::{i18n, tl};
 
 /// What waits for the map's own file to be written.
@@ -67,9 +68,17 @@ pub(crate) struct Conflict {
     /// The window knew what the file held (a stamp): the file changed. Without one (a map recovered
     /// from a copy that did not keep it) the app cannot tell, and the dialog says so.
     known: bool,
-    /// "Save a copy…" was chosen while another file picker was open: the dialog says why nothing
-    /// happened.
-    picker_busy: bool,
+    /// "Save a copy…" was chosen and could not start: the dialog says why nothing happened.
+    blocked: Option<Blocked>,
+}
+
+/// Why "Save a copy…" could not start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Blocked {
+    /// Another file picker is on screen.
+    PickerOpen,
+    /// A map was picked to open behind the dialog; it comes after this answer.
+    OpenWaits,
 }
 
 /// The modal's id: its area, and the dialog node a screen reader announces.
@@ -123,7 +132,7 @@ impl LocalApp {
     fn raise_conflict(&mut self, ctx: &egui::Context, path: PathBuf, then: Then) {
         let back_to = ctx.memory(|memory| memory.focused());
         let known = self.editor.doc.disk.is_some();
-        self.conflict = Some(Conflict { path, then, focused: false, back_to, known, picker_busy: false });
+        self.conflict = Some(Conflict { path, then, focused: false, back_to, known, blocked: None });
         self.palette.close();
         self.editor.menu = None;
         ctx.input_mut(|input| input.events.clear());
@@ -151,7 +160,7 @@ impl LocalApp {
         let Some(conflict) = &self.conflict else { return };
         let name = file_name(&conflict.path);
         let take_focus = !conflict.focused;
-        let (known, picker_busy) = (conflict.known, conflict.picker_busy);
+        let (known, blocked) = (conflict.known, conflict.blocked);
         let title = tl!("The file changed on disk");
         let mut answer = None;
         let id = egui::Id::unique(DIALOG);
@@ -172,9 +181,15 @@ impl LocalApp {
             });
             ui.add_space(4.0);
             ui.label(tl!("Save a copy keeps the other version as it is, and this window goes on with the copy."));
-            if picker_busy {
+            if let Some(blocked) = blocked {
+                let why = match blocked {
+                    Blocked::PickerOpen => tl!("A file dialog is already open. Finish it, then choose again."),
+                    Blocked::OpenWaits => {
+                        tl!("The map you picked to open is waiting for this answer. Choose Overwrite or Cancel first.")
+                    }
+                };
                 ui.add_space(4.0);
-                ui.colored_label(ui.visuals().error_fg_color, tl!("A file dialog is already open. Finish it, then choose again."));
+                ui.colored_label(ui.visuals().error_fg_color, why);
             }
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
@@ -208,11 +223,11 @@ impl LocalApp {
 
     /// Acts on the answer; the dialog goes, and the keyboard goes back where it was.
     pub(crate) fn answer_conflict(&mut self, ctx: &egui::Context, answer: Answer) {
-        // One picker at a time: with another one open, Save As cannot start, and the dialog stays
-        // (what waited for the save keeps waiting) and says why.
-        if answer == Answer::SaveCopy && self.pickers.busy() {
+        if answer == Answer::SaveCopy
+            && let Some(blocked) = self.copy_blocked(ctx)
+        {
             if let Some(conflict) = &mut self.conflict {
-                conflict.picker_busy = true;
+                conflict.blocked = Some(blocked);
             }
             return;
         }
@@ -222,6 +237,16 @@ impl LocalApp {
         match answer {
             Answer::Overwrite => {
                 let written = self.save_to(&conflict.path);
+                self.go_on(ctx, written, conflict.then);
+            }
+            Answer::SaveCopy if self.pending == Some(Pending::SaveAs) && self.pickers.answered() => {
+                // A Save As finished behind the dialog: its file is the copy.
+                let mut written = false;
+                for picked in self.pickers.take() {
+                    let Picked::File(path) = picked;
+                    self.pending = None;
+                    written = self.saved_as(ctx, &path);
+                }
                 self.go_on(ctx, written, conflict.then);
             }
             Answer::SaveCopy => {
@@ -239,10 +264,32 @@ impl LocalApp {
         }
     }
 
+    /// Why "Save a copy…" cannot start now, if it cannot. One picker at a time: with one on screen,
+    /// the dialog stays and says so. A picker answered behind the dialog is not open: a Save As
+    /// answer is the copy's file (`answer_conflict`); an export is written now, as it would have been
+    /// without the dialog; a map picked to open waits for this answer (it replaces the map the
+    /// person is deciding about), and the dialog says so.
+    fn copy_blocked(&mut self, ctx: &egui::Context) -> Option<Blocked> {
+        if self.pickers.open() {
+            return Some(Blocked::PickerOpen);
+        }
+        if !self.pickers.answered() {
+            return None;
+        }
+        match self.pending {
+            Some(Pending::Open) => Some(Blocked::OpenWaits),
+            Some(Pending::SaveAs) => None,
+            Some(Pending::Export(_)) | None => {
+                self.use_picker_answers(ctx);
+                None
+            }
+        }
+    }
+
     /// Puts the dialog up for `path` as a save would, for the tests that draw it.
     #[cfg(test)]
     pub(crate) fn raise_conflict_for_test(&mut self, path: PathBuf, known: bool) {
-        self.conflict = Some(Conflict { path, then: Then::Stay, focused: false, back_to: None, known, picker_busy: false });
+        self.conflict = Some(Conflict { path, then: Then::Stay, focused: false, back_to: None, known, blocked: None });
     }
 }
 

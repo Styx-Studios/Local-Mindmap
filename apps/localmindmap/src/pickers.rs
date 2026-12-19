@@ -32,9 +32,37 @@ pub struct Pickers {
 }
 
 impl Pickers {
-    /// Whether a picker is open (or its answer still waits for the frame that takes it).
+    /// Whether a picker is open, or its answer still waits for the frame that takes it: either way a
+    /// new one does not start (its answer would be taken for the other's).
     pub fn busy(&self) -> bool {
-        self.showing.load(Ordering::SeqCst) || !self.done.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+        self.open() || self.answered()
+    }
+
+    /// Whether a picker is on screen.
+    pub fn open(&self) -> bool {
+        self.showing.load(Ordering::SeqCst)
+    }
+
+    /// Whether a picker was answered and its choice waits for the frame that takes it.
+    pub fn answered(&self) -> bool {
+        !self.done.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+    }
+
+    /// Marks a picker open and hands `spawn` what its worker reports to. When the worker cannot
+    /// start, nothing is open: the request counts as cancelled.
+    fn begin(&self, spawn: impl FnOnce(Arc<AtomicBool>, Arc<Mutex<Vec<Picked>>>) -> std::io::Result<()>) -> bool {
+        if self.busy() {
+            return false;
+        }
+        self.showing.store(true, Ordering::SeqCst);
+        match spawn(self.showing.clone(), self.done.clone()) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("the file picker could not start: {e}");
+                self.showing.store(false, Ordering::SeqCst);
+                false
+            }
+        }
     }
 
     /// Asks for one file. `title` is the dialog's title (already translated), `filter` the
@@ -61,23 +89,19 @@ impl Pickers {
     /// Runs `dialog` on a worker thread; its result is queued, and the frame that asked is woken up.
     #[cfg(not(test))]
     fn run(&self, ctx: &egui::Context, _title: &str, dialog: impl FnOnce() -> Option<Picked> + Send + 'static) -> bool {
-        if self.busy() {
-            return false;
-        }
-        self.showing.store(true, Ordering::SeqCst);
-        let showing = self.showing.clone();
-        let done = self.done.clone();
         let ctx = ctx.clone(); // an Arc inside: cheap; the thread needs 'static
-        std::thread::Builder::new()
-            .name("file-picker".into())
-            .spawn(move || {
-                if let Some(picked) = dialog() {
-                    done.lock().unwrap_or_else(PoisonError::into_inner).push(picked);
-                }
-                showing.store(false, Ordering::SeqCst);
-                ctx.request_repaint(); // wakes the frame that consumes the answer
-            })
-            .is_ok()
+        self.begin(move |showing, done| {
+            std::thread::Builder::new()
+                .name("file-picker".into())
+                .spawn(move || {
+                    if let Some(picked) = dialog() {
+                        done.lock().unwrap_or_else(PoisonError::into_inner).push(picked);
+                    }
+                    showing.store(false, Ordering::SeqCst);
+                    ctx.request_repaint(); // wakes the frame that consumes the answer
+                })
+                .map(drop)
+        })
     }
 
     /// A test build records the request instead of showing a dialog; the picker is busy until the
@@ -85,12 +109,10 @@ impl Pickers {
     #[cfg(test)]
     fn run(&self, _ctx: &egui::Context, title: &str, dialog: impl FnOnce() -> Option<Picked> + Send + 'static) -> bool {
         drop(dialog);
-        if self.busy() {
-            return false;
-        }
-        self.showing.store(true, Ordering::SeqCst);
-        self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(title.to_string());
-        true
+        self.begin(|_, _| {
+            self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(title.to_string());
+            Ok(())
+        })
     }
 
     /// The titles of the pickers asked for so far (a test build).
@@ -117,5 +139,21 @@ impl Pickers {
     /// The choices ready so far; the frame that asks clears the queue.
     pub fn take(&self) -> Vec<Picked> {
         std::mem::take(&mut *self.done.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A worker thread that cannot start leaves no picker open: the next one can start, and the
+    /// request that failed counts as cancelled.
+    #[test]
+    fn a_picker_whose_thread_cannot_start_is_not_open() {
+        let pickers = Pickers::default();
+        assert!(!pickers.begin(|_, _| Err(std::io::Error::other("no thread"))));
+        assert!(!pickers.open() && !pickers.busy(), "a picker that never started still counts as open");
+        assert!(pickers.begin(|_, _| Ok(())), "the next picker cannot start");
+        assert!(pickers.open());
     }
 }

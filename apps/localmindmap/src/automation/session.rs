@@ -189,10 +189,15 @@ pub fn save(editor: &mut Editor, roots: Option<&Roots>, path: Option<&str>, over
     Ok(reply)
 }
 
-/// Write the map in `kind` to `path` (`file.export.*`), atomically, as a map is written.
+/// Write the map in `kind` to `path` (`file.export.*`), atomically, as a map is written. Never over
+/// the map's own file, however it is spelled: the window would go on calling a Markdown or an image
+/// its map.
 pub fn export(editor: &Editor, roots: Option<&Roots>, kind: ExportKind, path: &str) -> Result<Value, String> {
     let asked = clean(path);
     check(roots, &asked, Access::Write)?;
+    if editor.doc.is_own_file(Path::new(&asked)) {
+        return Err(format!("{asked} is the map's own file: export to another file"));
+    }
     let bytes = editor.export(kind).map_err(|e| format!("the map could not be exported: {e}"))?;
     localmindmap_io::save_bytes(&bytes, Path::new(&asked)).map_err(|e| format!("{asked}: {e}"))?;
     Ok(json!({"path": asked, "format": kind.extension(), "bytes": bytes.len()}))
