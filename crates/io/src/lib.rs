@@ -459,6 +459,16 @@ mod tests {
         assert_eq!(parse(&back).expect("parse"), map, "the round trip is exact");
     }
 
+    /// An explicit `null` in the file comes back as `null`: the round trip loses no field.
+    #[test]
+    fn an_explicit_null_survives_a_round_trip() {
+        let text = r#"{"id":"m","title":null,"createdAt":null,"nodes":[{"id":"r","text":"R","parentId":null}]}"#;
+        let map = parse(text).expect("parse");
+        let back: serde_json::Value = serde_json::from_str(&to_json(&map).expect("serialize")).expect("json");
+        let original: serde_json::Value = serde_json::from_str(text).expect("json");
+        assert_eq!(back, original, "the explicit nulls were dropped");
+    }
+
     /// Each of the map's `id`, `title`, `createdAt` and `updatedAt` is optional on its own: a file
     /// without it opens, and saving it back adds nothing and keeps the others as they were.
     #[test]

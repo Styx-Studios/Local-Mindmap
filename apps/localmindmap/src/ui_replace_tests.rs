@@ -203,3 +203,27 @@ fn dont_save_answers_after_a_failed_or_cancelled_open() {
         let _ = std::fs::remove_file(&broken);
     }
 }
+
+/// Save As asked twice while the first picker is still open: the second ask must not drop what the
+/// first one was for, so its answer saves - it never opens the picked file in place of the map.
+#[test]
+fn save_as_twice_with_a_picker_open_still_saves() {
+    let other = scratch("save-as-twice-other");
+    let mut other_map = localmindmap_io::parse(FIXTURE).expect("the fixture opens");
+    let root = other_map.root_id().map(str::to_string).expect("root");
+    other_map.set_text(&root, "OTHER FILE");
+    localmindmap_io::save(&other_map, &other).expect("other");
+    let mut h = harness(app(None, true));
+    let mine = h.state().editor.doc.map.root().map(|n| n.text.clone()).expect("root");
+    for _ in 0..2 {
+        h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S);
+        h.run_steps(3);
+    }
+    h.state().pickers_for_test().answer_for_test(Some(other.clone()));
+    h.run_steps(3);
+    let root_text = h.state().editor.doc.map.root().map(|n| n.text.clone()).unwrap_or_default();
+    let saved = localmindmap_io::load(&other).ok().and_then(|m| m.root().map(|n| n.text.clone()));
+    let _ = std::fs::remove_file(&other);
+    assert_eq!(root_text, mine, "the unsaved map was replaced by the picked file");
+    assert_eq!(saved.as_deref(), Some(mine.as_str()), "the answer did not save");
+}

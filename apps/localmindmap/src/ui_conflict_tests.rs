@@ -703,3 +703,195 @@ fn the_window_shortcuts_wait_behind_the_other_questions() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// An agent's `file.save` naming the map's own file in another spelling - other letter case (on
+/// Windows, where the names are the same file), the `\\?\` prefix, a relative path - is still the
+/// map's own file: the save checks it and is refused.
+#[test]
+fn an_agents_save_with_another_spelling_of_the_file_still_checks_it() {
+    let dir = scratch("spelling");
+    let path = dir.join("mapa.tmind");
+    let mut spellings: Vec<String> = relative_to_here(&path).into_iter().collect();
+    if cfg!(windows) {
+        spellings.push(dir.join("MAPA.tmind").display().to_string());
+        spellings.push(format!("\\\\?\\{}", path.display()));
+    }
+    for spelling in spellings {
+        let map = localmindmap_io::parse(FIXTURE).expect("the fixture opens");
+        localmindmap_io::save(&map, &path).expect("on disk");
+        let mut session = crate::automation::session::Session::new(None);
+        session.exec("file.open", &json!({"path": path.display().to_string()})).expect("open");
+        session.exec("edit.child", &json!({"text": "from the agent"})).expect("edit");
+        let theirs = another_program_writes(&path);
+        let outcome = session.exec("file.save", &json!({"path": spelling}));
+        assert!(outcome.as_ref().is_err_and(|e| e.contains("changed on disk")), "{spelling}: {outcome:?}");
+        assert_eq!(std::fs::read(&path).expect("read"), theirs, "{spelling}: the other program's file was replaced");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `path` relative to the current directory, when both are on one volume.
+fn relative_to_here(path: &Path) -> Option<String> {
+    let here = std::env::current_dir().ok()?;
+    let (here, there): (Vec<_>, Vec<_>) = (here.components().collect(), path.components().collect());
+    if here.first() != there.first() {
+        return None;
+    }
+    let common = here.iter().zip(&there).take_while(|(a, b)| a == b).count();
+    let mut relative = PathBuf::new();
+    for _ in common..here.len() {
+        relative.push("..");
+    }
+    for part in &there[common..] {
+        relative.push(part);
+    }
+    Some(relative.display().to_string())
+}
+
+/// A Save As picker is already open (the system picker does not block the window) when "Save a
+/// copy…" is chosen: no second picker can open, so the dialog stays and says so, and the first
+/// picker's answer - waiting behind the dialog - then does what it was asked for (Save As), never
+/// opening the picked file in place of the unsaved map.
+#[test]
+fn save_a_copy_with_a_picker_already_open_keeps_the_dialog() {
+    let dir = scratch("copy-busy");
+    let (app, path) = opened(&dir, "en");
+    let other = dir.join("other.tmind");
+    let mut other_map = localmindmap_io::parse(FIXTURE).expect("the fixture opens");
+    let root = other_map.root_id().map(str::to_string).expect("root");
+    other_map.set_text(&root, "OTHER FILE");
+    localmindmap_io::save(&other_map, &other).expect("other");
+    let mut h = harness(app, MEDIUM);
+    edit(&mut h, "MY UNSAVED WORK");
+    another_program_writes(&path);
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S);
+    h.run_steps(3);
+    assert_eq!(h.state().pickers_for_test().asked_for_test().len(), 1, "the Save As picker");
+    ctrl(&mut h, egui::Key::S);
+    assert!(h.state().conflict_open());
+    h.get_by_label("Save a copy…").click();
+    h.run_steps(3);
+    assert!(h.state().conflict_open(), "the dialog went with no picker to answer it");
+    assert!(h.query_by_label_contains("A file dialog is already open").is_some(), "the dialog does not say why");
+
+    h.state().pickers_for_test().answer_for_test(Some(other.clone()));
+    h.run_steps(3);
+    assert_eq!(root_text(&h), "MY UNSAVED WORK", "the answer was used behind the dialog");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(root_text(&h), "MY UNSAVED WORK", "the unsaved map was replaced by the picked file");
+    let other_root = localmindmap_io::load(&other).ok().and_then(|m| m.root().map(|n| n.text.clone()));
+    assert_eq!(other_root.as_deref(), Some("MY UNSAVED WORK"), "the Save As answer did not save");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A key typed in a card and not confirmed yet is part of what Save saves: Ctrl+S confirms the draft
+/// first. With the file changed on disk the draft is in the map the dialog asks about, and nothing
+/// is confirmed behind the dialog afterwards.
+#[test]
+fn save_confirms_the_draft_of_a_card_first() {
+    for changed in [false, true] {
+        let dir = scratch(if changed { "draft-changed" } else { "draft" });
+        let (app, path) = opened(&dir, "en");
+        let mut h = harness(app, MEDIUM);
+        let root = h.state().editor.doc.root_id().expect("root");
+        h.state_mut().editor_mut().begin_edit(&root);
+        h.run_steps(3);
+        h.event(egui::Event::Text("DRAFT".into()));
+        h.run_steps(3);
+        if changed {
+            another_program_writes(&path);
+        }
+        ctrl(&mut h, egui::Key::S);
+        assert!(h.state().editor.editing.is_none(), "changed={changed}: the card is still being edited");
+        assert!(root_text(&h).contains("DRAFT"), "changed={changed}: the draft is not in the map");
+        if changed {
+            assert!(h.state().conflict_open());
+            assert!(h.state().editor.doc.dirty);
+            assert!(!texts_on_disk(&path).iter().any(|t| t.contains("DRAFT")));
+        } else {
+            assert!(texts_on_disk(&path).iter().any(|t| t.contains("DRAFT")), "Ctrl+S saved without the draft");
+            assert!(!h.state().editor.doc.dirty);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A click on the toolbar or a menu in the same frame as the Ctrl+S that finds the file changed does
+/// nothing behind the dialog: no second question, no picker.
+#[test]
+fn the_frame_that_asks_gives_the_bars_nothing() {
+    for button in ["New map", "Save As…", "Open…"] {
+        let dir = scratch("bars");
+        let (app, path) = opened(&dir, "en");
+        let mut h = harness(app, MEDIUM);
+        edit(&mut h, "Mine");
+        another_program_writes(&path);
+        let at = h.get_all_by_label(button).next().expect("the toolbar's button").rect().center();
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
+        h.event(press(egui::Key::S, true, egui::Modifiers::COMMAND));
+        h.event(press(egui::Key::S, false, egui::Modifiers::COMMAND));
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        for event in click_events(at).into_iter().skip(1) {
+            h.event(event);
+        }
+        h.run_steps(3);
+        assert!(h.state().conflict_open(), "{button}: Ctrl+S did not ask");
+        assert!(!h.state().replace_confirming(), "{button}: a second question waits behind the dialog");
+        assert!(h.state().pickers_for_test().asked_for_test().is_empty(), "{button}: a picker opened behind the dialog");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A map recovered from a copy that did not keep what its file held: the app cannot tell whether
+/// another program changed the file, and the dialog says that, not that it changed.
+#[test]
+fn a_recovered_map_without_a_stamp_says_it_cannot_tell() {
+    let dir = scratch("no-stamp");
+    let root = dir.join("recovery");
+    let original = dir.join("plan.tmind");
+    let map = localmindmap_io::parse(FIXTURE).expect("the fixture opens");
+    localmindmap_io::save(&map, &original).expect("on disk");
+    let store = crate::recovery::Store::open(root.clone()).expect("a session");
+    store.write(&map, Some(&original), crate::recovery::now_secs()).expect("a copy without a stamp");
+    drop(store);
+    let mut window = LocalApp::for_test(
+        craft_window::Frame::Desktop,
+        Prefs { language: "en".into(), theme: ThemeMode::Light.id().to_string(), check_updates_at_startup: true },
+        crate::edit::new_document(),
+        ThemeMode::Light,
+    );
+    window.attach_recovery_for_test(root.clone());
+    let mut h = harness(window, MEDIUM);
+    h.get_by_label("Recover").click();
+    h.run_steps(3);
+    ctrl(&mut h, egui::Key::S);
+    assert!(h.state().conflict_open());
+    assert!(h.query_by_label_contains("cannot tell").is_some(), "the dialog says the file changed, which the app does not know");
+    assert!(h.query_by_label_contains("was changed by another program").is_none());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    h.state_mut().shutdown_recovery();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Exports go on through the control channel while the dialog is up: they change neither the map
+/// nor its file.
+#[test]
+fn an_agents_export_goes_on_behind_the_dialog() {
+    let dir = scratch("export");
+    let (app, path) = opened(&dir, "en");
+    let mut h = harness(app, MEDIUM);
+    edit(&mut h, "Mine");
+    another_program_writes(&path);
+    ctrl(&mut h, egui::Key::S);
+    let ctx = h.ctx.clone();
+    let out = dir.join("out.md");
+    let exported = h.state_mut().live_exec_for_test(&ctx, "file.export.0", &json!({"path": out.display().to_string()}));
+    assert!(exported.is_ok(), "{exported:?}");
+    assert!(out.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

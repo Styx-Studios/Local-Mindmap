@@ -160,6 +160,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The map's own file is told by what it is, not by how its path is written.
+    #[test]
+    fn the_own_file_is_the_same_file_whatever_the_spelling() {
+        let dir = scratch("spelling");
+        let path = dir.join("mapa.tmind");
+        Document::untitled("Mapa", "Central").save(&path).expect("save");
+        let doc = Document::open(&path).expect("open");
+        assert!(doc.is_own_file(&dir.join(".").join("mapa.tmind")));
+        assert!(doc.is_own_file(&dir.join("sub").join("..").join("mapa.tmind")));
+        if cfg!(windows) {
+            assert!(doc.is_own_file(&dir.join("MAPA.TMIND")));
+        }
+        assert!(!doc.is_own_file(&dir.join("other.tmind")));
+        // Gone from disk: still told apart by its folder and name.
+        std::fs::remove_file(&path).expect("deleted");
+        assert!(doc.is_own_file(&dir.join(".").join("mapa.tmind")));
+        assert!(!doc.is_own_file(&dir.join("other.tmind")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn opening_a_file_that_is_not_a_map_reports_the_error() {
         let dir = scratch("broken");
