@@ -299,6 +299,25 @@ fn card_center(h: &Harness<'_, LocalApp>, node: &str) -> egui::Pos2 {
     crate::canvas::card_rect(&editor.view, editor.rect, at, (size.w, size.h)).center()
 }
 
+/// `events` in ONE frame. `Harness::event` runs one frame per event, which would put the frame-N
+/// click of these tests in frame N+1, where the dialog's modal layer already blocks it, so a test
+/// built on it passes with or without the protection it is meant to check.
+fn one_frame(h: &mut Harness<'_, LocalApp>, events: Vec<egui::Event>) {
+    h.input_mut().events.extend(events);
+    h.run_steps(1);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(2);
+}
+
+/// Ctrl+S as the window gets it: the modifier held, the key pressed and released.
+fn ctrl_s_events() -> Vec<egui::Event> {
+    vec![
+        egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+        press(egui::Key::S, true, egui::Modifiers::COMMAND),
+        press(egui::Key::S, false, egui::Modifiers::COMMAND),
+    ]
+}
+
 fn press(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
     egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }
 }
@@ -335,14 +354,12 @@ fn the_frame_that_asks_gives_the_map_nothing() {
     assert_eq!(h.state().editor.selected.as_deref(), Some(first.as_str()), "the click selects the card");
 
     // Ctrl+S and a click on another card, one frame.
-    h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
-    h.event(press(egui::Key::S, true, egui::Modifiers::COMMAND));
-    h.event(press(egui::Key::S, false, egui::Modifiers::COMMAND));
-    for event in click_events(card_center(&h, &second)) {
-        h.event(event);
-    }
-    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-    h.run_steps(3);
+    let other = card_center(&h, &second);
+    h.event(egui::Event::PointerMoved(other));
+    h.run_steps(1);
+    let mut events = ctrl_s_events();
+    events.extend(click_events(other).into_iter().skip(1));
+    one_frame(&mut h, events);
     assert!(h.state().conflict_open(), "Ctrl+S did not ask");
     assert_eq!(h.state().editor.selected.as_deref(), Some(first.as_str()), "the click of the same frame selected a card");
     key(&mut h, egui::Key::Escape);
@@ -351,12 +368,11 @@ fn the_frame_that_asks_gives_the_map_nothing() {
     // The toolbar's Save and a Tab, one frame: the Tab would create a child of the selected card.
     let before = h.state().editor.doc.map.nodes.len();
     let save = h.get_by_label("Save").rect().center();
-    for event in click_events(save) {
-        h.event(event);
-    }
-    h.event(press(egui::Key::Tab, true, egui::Modifiers::NONE));
-    h.event(press(egui::Key::Tab, false, egui::Modifiers::NONE));
-    h.run_steps(3);
+    h.event(egui::Event::PointerMoved(save));
+    h.run_steps(1);
+    let mut events: Vec<egui::Event> = click_events(save).into_iter().skip(1).collect();
+    events.extend([press(egui::Key::Tab, true, egui::Modifiers::NONE), press(egui::Key::Tab, false, egui::Modifiers::NONE)]);
+    one_frame(&mut h, events);
     assert!(h.state().conflict_open(), "the toolbar's Save did not ask");
     let editor = &h.state().editor;
     assert_eq!(editor.doc.map.nodes.len(), before, "the Tab of the same frame created a card");
@@ -847,14 +863,9 @@ fn the_frame_that_asks_gives_the_bars_nothing() {
         h.run_steps(3);
         h.event(egui::Event::PointerMoved(at));
         h.run_steps(1);
-        h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));
-        h.event(press(egui::Key::S, true, egui::Modifiers::COMMAND));
-        h.event(press(egui::Key::S, false, egui::Modifiers::COMMAND));
-        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-        for event in click_events(at).into_iter().skip(1) {
-            h.event(event);
-        }
-        h.run_steps(3);
+        let mut events = ctrl_s_events();
+        events.extend(click_events(at).into_iter().skip(1));
+        one_frame(&mut h, events);
         assert!(h.state().conflict_open(), "{button}: Ctrl+S did not ask");
         assert!(!h.state().replace_confirming(), "{button}: a second question waits behind the dialog");
         assert!(h.state().pickers_for_test().asked_for_test().is_empty(), "{button}: a picker opened behind the dialog");
@@ -909,5 +920,164 @@ fn an_agents_export_goes_on_behind_the_dialog() {
     let exported = h.state_mut().live_exec_for_test(&ctx, "file.export.0", &json!({"path": out.display().to_string()}));
     assert!(exported.is_ok(), "{exported:?}");
     assert!(out.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Save As picker was finished while the dialog was up (its answer waits behind it): "Save a
+/// copy…" writes the copy there, and the dialog goes. It does not claim a picker is still open.
+#[test]
+fn a_finished_save_as_answers_save_a_copy() {
+    let dir = scratch("finished-save-as");
+    let (app, path) = opened(&dir, "en");
+    let copy = dir.join("copy.tmind");
+    let mut h = harness(app, MEDIUM);
+    edit(&mut h, "Mine");
+    let theirs = another_program_writes(&path);
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::S);
+    h.run_steps(3);
+    ctrl(&mut h, egui::Key::S);
+    assert!(h.state().conflict_open());
+    h.state().pickers_for_test().answer_for_test(Some(copy.clone()));
+    h.run_steps(3);
+    h.get_by_label("Save a copy…").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("A file dialog is already open").is_none(), "no picker is open");
+    assert!(!h.state().conflict_open(), "the waiting answer was the copy's");
+    assert_eq!(texts_on_disk(&copy).first().map(String::as_str), Some("Mine"));
+    assert_eq!(std::fs::read(&path).expect("read"), theirs, "the other program's file stays");
+    assert!(h.state().pickers_for_test().asked_for_test().len() == 1, "a second picker opened");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An export picker finished behind the dialog is written as it would have been, and "Save a copy…"
+/// then opens its own picker.
+#[test]
+fn a_finished_export_is_written_and_save_a_copy_asks() {
+    let dir = scratch("finished-export");
+    let (app, path) = opened(&dir, "en");
+    let out = dir.join("out.md");
+    let mut h = harness(app, MEDIUM);
+    edit(&mut h, "Mine");
+    another_program_writes(&path);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().ask_export_for_test(&ctx, crate::edit::ExportKind::Markdown));
+    h.run_steps(2);
+    ctrl(&mut h, egui::Key::S);
+    assert!(h.state().conflict_open());
+    h.state().pickers_for_test().clear_asked_for_test();
+    h.state().pickers_for_test().answer_for_test(Some(out.clone()));
+    h.run_steps(3);
+    h.get_by_label("Save a copy…").click();
+    h.run_steps(3);
+    assert!(std::fs::read_to_string(&out).is_ok_and(|text| text.contains("Mine")), "the export was not written");
+    assert!(!h.state().conflict_open());
+    assert_eq!(h.state().pickers_for_test().asked_for_test().len(), 1, "Save a copy did not ask where");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A map picked in the Open window while the dialog was up waits: "Save a copy…" says so, and
+/// after Cancel the edited map is not replaced without asking.
+#[test]
+fn a_map_picked_to_open_waits_for_the_dialog() {
+    let dir = scratch("open-waits");
+    let (app, path) = opened(&dir, "en");
+    let other = dir.join("other.tmind");
+    localmindmap_io::save(&localmindmap_io::parse(FIXTURE).expect("fixture"), &other).expect("other map");
+    let mut h = harness(app, MEDIUM);
+    ctrl(&mut h, egui::Key::O);
+    assert_eq!(h.state().pickers_for_test().asked_for_test().len(), 1, "a clean map opens the picker at once");
+    edit(&mut h, "Mine");
+    another_program_writes(&path);
+    ctrl(&mut h, egui::Key::S);
+    assert!(h.state().conflict_open());
+    h.state().pickers_for_test().answer_for_test(Some(other.clone()));
+    h.run_steps(3);
+    h.get_by_label("Save a copy…").click();
+    h.run_steps(3);
+    assert!(h.state().conflict_open(), "the dialog went with the picked map unanswered");
+    assert!(h.query_by_label_contains("The map you picked to open").is_some(), "the dialog does not say why");
+    assert!(h.query_by_label_contains("A file dialog is already open").is_none());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!h.state().conflict_open());
+    assert_eq!(root_text(&h), "Mine", "the edited map was replaced without asking");
+    assert!(h.state().replace_confirming(), "the picked map does not ask about the unsaved one");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Open picker's answer finds the map edited while the picker was open: it asks, as a dropped
+/// file does, and the edits stay until the answer.
+#[test]
+fn an_open_answer_over_an_edited_map_asks_first() {
+    let dir = scratch("open-dirty");
+    let (app, _path) = opened(&dir, "en");
+    let other = dir.join("other.tmind");
+    let mut map = localmindmap_io::parse(FIXTURE).expect("fixture");
+    let root = map.root_id().map(str::to_string).expect("root");
+    map.set_text(&root, "Other");
+    localmindmap_io::save(&map, &other).expect("other map");
+    let mut h = harness(app, MEDIUM);
+    ctrl(&mut h, egui::Key::O);
+    edit(&mut h, "Mine");
+    h.state().pickers_for_test().answer_for_test(Some(other.clone()));
+    h.run_steps(3);
+    assert_eq!(root_text(&h), "Mine", "the edits were dropped without asking");
+    assert!(h.state().replace_confirming());
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
+    assert_eq!(root_text(&h), "Other");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// "Don't save" before the Open picker already answered for the edits it saw: the map picked then
+/// opens without a second question. An edit made after it asks again.
+#[test]
+fn dont_save_before_open_is_not_asked_twice() {
+    for edit_again in [false, true] {
+        let dir = scratch(if edit_again { "open-discard-again" } else { "open-discard" });
+        let (app, _path) = opened(&dir, "en");
+        let other = dir.join("other.tmind");
+        let mut map = localmindmap_io::parse(FIXTURE).expect("fixture");
+        let root = map.root_id().map(str::to_string).expect("root");
+        map.set_text(&root, "Other");
+        localmindmap_io::save(&map, &other).expect("other map");
+        let mut h = harness(app, MEDIUM);
+        edit(&mut h, "Mine");
+        ctrl(&mut h, egui::Key::O);
+        h.get_by_label("Don't save").click();
+        h.run_steps(3);
+        assert_eq!(h.state().pickers_for_test().asked_for_test().len(), 1);
+        if edit_again {
+            edit(&mut h, "Mine again");
+        }
+        h.state().pickers_for_test().answer_for_test(Some(other.clone()));
+        h.run_steps(3);
+        assert_eq!(h.state().replace_confirming(), edit_again, "edit_again={edit_again}");
+        let expected = if edit_again { "Mine again" } else { "Other" };
+        assert_eq!(root_text(&h), expected);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// An agent's export cannot be written over the map's own file, however the path is spelled: the
+/// map file would become a Markdown or an image the window still calls its map.
+#[test]
+fn an_agents_export_over_the_maps_own_file_is_refused() {
+    let dir = scratch("export-own");
+    let (app, path) = opened(&dir, "en");
+    let before = std::fs::read(&path).expect("read");
+    let mut h = harness(app, MEDIUM);
+    let ctx = h.ctx.clone();
+    let mut spellings = vec![path.display().to_string()];
+    spellings.extend(relative_to_here(&path));
+    if cfg!(windows) {
+        spellings.push(path.display().to_string().to_uppercase());
+    }
+    for spelling in spellings {
+        let answer = h.state_mut().live_exec_for_test(&ctx, "file.export.0", &json!({"path": spelling}));
+        let error = answer.expect_err(&spelling);
+        assert!(error.contains("the map's own file"), "{spelling}: {error}");
+        assert_eq!(std::fs::read(&path).expect("read"), before, "{spelling}: the map file was written");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

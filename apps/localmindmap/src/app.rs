@@ -1168,6 +1168,12 @@ impl LocalApp {
         self.close.is_confirming()
     }
 
+    /// Asks where to write an export, as the File menu's Export entries do.
+    #[cfg(test)]
+    pub(crate) fn ask_export_for_test(&mut self, ctx: &egui::Context, kind: edit::ExportKind) -> bool {
+        self.ask_export(ctx, kind)
+    }
+
     /// The updater of a test. What it guarantees: no pin file of this machine is read (the path
     /// points nowhere), so the prompt opens exactly when the test offers a release, and nothing
     /// touches the network (`offer` opens the prompt directly). What it does not: `Updater::new`
