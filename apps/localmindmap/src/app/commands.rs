@@ -73,7 +73,9 @@ impl LocalApp {
             "file.new" => self.new_map(),
             "file.open" => self.ask_open(ctx),
             "file.save" => self.save(ctx),
-            "file.save_as" => self.ask_save_as(ctx),
+            "file.save_as" => {
+                self.ask_save_as(ctx);
+            }
             "file.exit" => self.request_close(ctx),
             "edit.undo" => self.editor.undo(),
             "edit.redo" => self.editor.redo(),

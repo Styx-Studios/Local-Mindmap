@@ -32,9 +32,9 @@ pub struct Pickers {
 }
 
 impl Pickers {
-    /// Whether a picker is open (or its answer still waits for the next frame).
+    /// Whether a picker is open (or its answer still waits for the frame that takes it).
     pub fn busy(&self) -> bool {
-        self.showing.load(Ordering::SeqCst)
+        self.showing.load(Ordering::SeqCst) || !self.done.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
     }
 
     /// Asks for one file. `title` is the dialog's title (already translated), `filter` the
@@ -97,6 +97,12 @@ impl Pickers {
     #[cfg(test)]
     pub fn asked_for_test(&self) -> Vec<String> {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Forgets the pickers asked for so far (a test build).
+    #[cfg(test)]
+    pub fn clear_asked_for_test(&self) {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
     /// Answers the open picker of a test build: `Some` picks that file, `None` cancels.

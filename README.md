@@ -31,8 +31,11 @@ Before a save writes over the map's own file, it checks that the file still hold
 wrote there (by content, not by date). If another program changed it meanwhile (a sync client, another editor,
 another window), nothing is written and the app asks: "Save a copy…" (Save As; the other version stays as it
 is and the window goes on with the copy), "Overwrite", or "Cancel". The same check runs before the save that a
-close, a New map or an Open asks for, and an agent's `file.save` is refused unless it says `overwrite`. A file
-that was deleted or moved away is written again, and the app says so. The app does not watch the file while
+close, a New map or an Open asks for, and an agent's `file.save` to the map's own file (however the path is
+written: letter case on Windows, a relative path) is refused unless it says `overwrite`. A map recovered from a
+copy that did not keep what its file held asks the same question, saying that the app cannot tell whether the
+file changed. A file that was deleted or moved away is written again, and the app says so. Text typed in a card
+and not confirmed yet is part of what a save writes. The app does not watch the file while
 the map is open: a change made by another program shows up only when you save, and there is no reload.
 
 ## What it does

@@ -615,7 +615,7 @@ fn a_recovered_map_checks_its_original_file() {
 #[test]
 fn the_dialog_fits_in_every_language() {
     for frame in [craft_window::Frame::Desktop, craft_window::Frame::App(craft_window::Layout::default())] {
-        for language in ["en", "pt-br", "es", "ja"] {
+        for (language, variant) in ["en", "pt-br", "es", "ja"].into_iter().flat_map(|l| [(l, Shell::Conflict), (l, Shell::ConflictUnknown)]) {
             for mode in [ThemeMode::Light, ThemeMode::Dark] {
                 for size in [NARROW, MEDIUM] {
                     // Built in English and switched after the first frame, the way a person changes it in Settings.
@@ -627,7 +627,7 @@ fn the_dialog_fits_in_every_language() {
                     );
                     let mut h = harness_with(app, size, true);
                     h.state_mut().set_language_for_test(language);
-                    h.state_mut().show_for_test(Shell::Conflict);
+                    h.state_mut().show_for_test(variant);
                     h.run_steps(4);
                     let dialog = h
                         .root()
@@ -829,6 +829,22 @@ fn the_frame_that_asks_gives_the_bars_nothing() {
         edit(&mut h, "Mine");
         another_program_writes(&path);
         let at = h.get_all_by_label(button).next().expect("the toolbar's button").rect().center();
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+        // The click alone does act (so the check below means something): a question or a picker.
+        for event in click_events(at).into_iter().skip(1) {
+            h.event(event);
+        }
+        h.run_steps(3);
+        let acted = h.state().replace_confirming() || !h.state().pickers_for_test().asked_for_test().is_empty();
+        assert!(acted, "{button}: the click alone did nothing");
+        if h.state().replace_confirming() {
+            h.get_by_label("Cancel").click();
+            h.run_steps(3);
+        }
+        h.state().pickers_for_test().answer_for_test(None);
+        h.state().pickers_for_test().clear_asked_for_test();
+        h.run_steps(3);
         h.event(egui::Event::PointerMoved(at));
         h.run_steps(1);
         h.event(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND));

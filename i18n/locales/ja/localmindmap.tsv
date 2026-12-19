@@ -195,3 +195,5 @@
 	Save a copy keeps the other version as it is, and this window goes on with the copy.	コピーを保存すると、もう一方の版はそのまま残り、このウィンドウはコピーで作業を続けます。
 	Save a copy…	コピーを保存…
 	Overwrite	上書き
+	{name} is on disk, and this window cannot tell whether another program changed it since the recovered copy was taken. Saving here could replace those changes.	{name} はディスク上にありますが、復元したコピーを取った後に別のプログラムが変更したかどうか、このウィンドウでは判断できません。ここで保存するとその変更が置き換えられる可能性があります。
+	A file dialog is already open. Finish it, then choose again.	ファイルのダイアログがすでに開いています。そちらを終えてから、もう一度選んでください。

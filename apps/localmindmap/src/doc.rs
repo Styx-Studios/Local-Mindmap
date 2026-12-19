@@ -72,9 +72,10 @@ impl Document {
         self.disk = Some(stamp);
     }
 
-    /// Whether `path` is this map's own file (the one a plain Save checks before writing).
+    /// Whether `path` is this map's own file (the one a plain Save checks before writing), however
+    /// it is written: see [`same_file`].
     pub fn is_own_file(&self, path: &Path) -> bool {
-        self.path.as_deref() == Some(path)
+        self.path.as_deref().is_some_and(|own| same_file(own, path))
     }
 
     /// The file name, or `untitled` for a map that was never saved.
@@ -86,6 +87,31 @@ impl Document {
     pub fn root_id(&self) -> Option<String> {
         self.map.root_id().map(str::to_string)
     }
+}
+
+/// Whether `a` and `b` name the same file, by what they resolve to rather than how they are written:
+/// letter case (on Windows, where it does not tell files apart), `.`/`..`, a relative path, the `\\?\`
+/// prefix, a link. A file that does not exist is told by its resolved folder and its name. When even
+/// the folder cannot be resolved, the paths are compared as written.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    match (identity(a), identity(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// The resolved form of `path` that [`same_file`] compares.
+fn identity(path: &Path) -> Option<String> {
+    let full = match std::fs::canonicalize(path) {
+        Ok(full) => full,
+        Err(_) => {
+            let name = path.file_name()?;
+            let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+            std::fs::canonicalize(folder).ok()?.join(name)
+        }
+    };
+    let text = full.to_string_lossy().into_owned();
+    Some(if cfg!(windows) { text.to_lowercase() } else { text })
 }
 
 #[cfg(test)]
@@ -168,6 +194,7 @@ mod tests {
         Document::untitled("Mapa", "Central").save(&path).expect("save");
         let doc = Document::open(&path).expect("open");
         assert!(doc.is_own_file(&dir.join(".").join("mapa.tmind")));
+        std::fs::create_dir_all(dir.join("sub")).expect("sub");
         assert!(doc.is_own_file(&dir.join("sub").join("..").join("mapa.tmind")));
         if cfg!(windows) {
             assert!(doc.is_own_file(&dir.join("MAPA.TMIND")));

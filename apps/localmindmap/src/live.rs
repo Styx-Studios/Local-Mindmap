@@ -59,7 +59,8 @@ impl LocalApp {
         let args = catalogue::arguments(id, params)?;
         // The person is deciding whether to write the map over a file another program changed: the
         // map and its file stay as they are until the dialog is answered. Reading is fine.
-        if self.conflict_open() && id != "doc.inspect" {
+        // Reading and exporting touch neither the map nor its file.
+        if self.conflict_open() && id != "doc.inspect" && !id.starts_with("file.export.") {
             return Err(format!(
                 "`{id}` waits: the window is asking whether to save over a file another program changed; try again once it is answered"
             ));

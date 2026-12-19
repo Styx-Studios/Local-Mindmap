@@ -59,6 +59,8 @@ pub(crate) enum Shell {
     Recover,
     /// The dialog of a save whose file changed on disk.
     Conflict,
+    /// The same dialog for a recovered map whose copy did not keep what the file held.
+    ConflictUnknown,
 }
 
 pub struct LocalApp {
@@ -494,7 +496,10 @@ impl LocalApp {
     /// The map itself, filling the rest of the window.
     fn page(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        ui.horizontal(|ui| self.toolbar(ui));
+        // Behind the file-changed dialog the toolbar is off too: a click of the frame that raised it
+        // is already counted, and it must not start anything behind the dialog.
+        let free = self.conflict.is_none();
+        ui.add_enabled_ui(free, |ui| ui.horizontal(|ui| self.toolbar(ui)));
         ui.add_space(4.0);
         ui.separator();
 
@@ -555,7 +560,9 @@ impl LocalApp {
     fn do_replace(&mut self, ctx: &egui::Context, what: Replace) {
         match what {
             Replace::New => self.new_blank(),
-            Replace::Open => self.pick_map_to_open(ctx),
+            Replace::Open => {
+                self.pick_map_to_open(ctx);
+            }
             Replace::Path(path) => self.open_path(path),
         }
     }
@@ -582,44 +589,51 @@ impl LocalApp {
             close::Choice::Save => match self.editor.doc.path.clone() {
                 Some(path) => self.save_own(&ctx, path, Then::Replace(what)),
                 None => {
-                    self.replace_after_save = Some(what);
-                    self.ask_save_as(&ctx);
-                    if self.pending != Some(Pending::SaveAs) {
-                        // The picker could not start: no save, so no replacement either.
-                        self.replace_after_save = None;
+                    // The picker could not start: no save, so no replacement either.
+                    if self.ask_save_as(&ctx) {
+                        self.replace_after_save = Some(what);
                     }
                 }
             },
         }
     }
 
-    fn pick_map_to_open(&mut self, ctx: &egui::Context) {
-        self.pending = Some(Pending::Open);
-        if !self.pickers.ask_file(ctx, tl!("Open a mind map."), Some((tl!("Mind map"), MAP_EXTENSIONS))) {
-            log::debug!("a file picker is already open");
-            self.pending = None;
-        }
+    fn pick_map_to_open(&mut self, ctx: &egui::Context) -> bool {
+        self.ask_picker(Pending::Open, |pickers| pickers.ask_file(ctx, tl!("Open a mind map."), Some((tl!("Mind map"), MAP_EXTENSIONS))))
     }
 
-    fn ask_save_as(&mut self, ctx: &egui::Context) {
+    fn ask_save_as(&mut self, ctx: &egui::Context) -> bool {
         let name = localmindmap_io::suggested_name(self.editor.doc.map.title());
-        self.pending = Some(Pending::SaveAs);
-        if !self.pickers.ask_save_file(ctx, tl!("Save the mind map"), &name, Some((tl!("Mind map"), MAP_EXTENSIONS))) {
-            log::debug!("a file picker is already open");
-            self.pending = None;
-        }
+        self.ask_picker(Pending::SaveAs, |pickers| {
+            pickers.ask_save_file(ctx, tl!("Save the mind map"), &name, Some((tl!("Mind map"), MAP_EXTENSIONS)))
+        })
     }
 
     /// Asks where to write an export, with the map's own name and the format's extension.
-    fn ask_export(&mut self, ctx: &egui::Context, kind: edit::ExportKind) {
+    fn ask_export(&mut self, ctx: &egui::Context, kind: edit::ExportKind) -> bool {
         let stem = localmindmap_io::suggested_name(self.editor.doc.map.title());
         let stem = stem.strip_suffix(".tmind").unwrap_or(&stem).to_string();
         let name = format!("{stem}.{}", kind.extension());
-        self.pending = Some(Pending::Export(kind));
-        if !self.pickers.ask_save_file(ctx, tl!("Export the map"), &name, Some((tl!(kind.label()), &[kind.extension()]))) {
+        self.ask_picker(Pending::Export(kind), |pickers| {
+            pickers.ask_save_file(ctx, tl!("Export the map"), &name, Some((tl!(kind.label()), &[kind.extension()])))
+        })
+    }
+
+    /// Opens a picker for `what`, and remembers `what` as what its answer is for. One picker at a
+    /// time: while one is open (or its answer has not been taken yet) nothing starts and what the
+    /// open one is for is left alone, so its answer still does what it was asked for. Returns whether
+    /// the picker started.
+    fn ask_picker(&mut self, what: Pending, start: impl FnOnce(&Pickers) -> bool) -> bool {
+        if self.pickers.busy() {
             log::debug!("a file picker is already open");
-            self.pending = None;
+            return false;
         }
+        if !start(&self.pickers) {
+            log::warn!("the file picker could not start");
+            return false;
+        }
+        self.pending = Some(what);
+        true
     }
 
     /// Writes the map in `kind` to `path`. The file is written atomically, like a map.
@@ -641,13 +655,17 @@ impl LocalApp {
     fn save(&mut self, ctx: &egui::Context) {
         match self.editor.doc.path.clone() {
             Some(path) => self.save_own(ctx, path, Then::Stay),
-            None => self.ask_save_as(ctx),
+            None => {
+                self.ask_save_as(ctx);
+            }
         }
     }
 
     /// Writes the map to `path` whatever the file holds: a file the person picked in Save As (the
     /// picker asks before replacing one), or Overwrite in the file-changed dialog.
     fn save_to(&mut self, path: &Path) -> bool {
+        // What is typed in a card and not confirmed yet is part of the map being saved.
+        self.editor.commit_edit();
         match self.editor.doc.save(path) {
             Ok(()) => {
                 self.after_write();
@@ -687,8 +705,7 @@ impl LocalApp {
         match self.editor.doc.path.clone() {
             Some(path) => self.save_own(ctx, path, Then::Close),
             None => {
-                self.ask_save_as(ctx);
-                if self.pending != Some(Pending::SaveAs) {
+                if !self.ask_save_as(ctx) {
                     // The picker could not start: there is no save and no close.
                     self.close.picker_cancelled();
                 }
@@ -823,14 +840,16 @@ impl LocalApp {
                         self.request_close(ui.ctx());
                     }
                 }
-                self.menus(ui);
+                // Off behind the file-changed dialog, like the toolbar (the window buttons stay).
+                let free = self.conflict.is_none();
+                ui.add_enabled_ui(free, |ui| self.menus(ui));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     for button in layout.right.iter().rev() {
                         if window_button(ui, *button) {
                             self.request_close(ui.ctx());
                         }
                     }
-                    self.shell_buttons(ui);
+                    ui.add_enabled_ui(free, |ui| self.shell_buttons(ui));
                 });
             });
         });
@@ -1004,7 +1023,9 @@ impl LocalApp {
                         }
                     }
                     Some(Pending::Export(kind)) => self.export_to(&path, kind),
-                    _ => self.open_path(path),
+                    Some(Pending::Open) => self.open_path(path),
+                    // An answer is only ever acted on as what its picker was asked for.
+                    None => log::warn!("a file picker answered with nothing waiting for it; {} was not used", path.display()),
                 },
             }
         }
@@ -1081,7 +1102,10 @@ impl LocalApp {
                 });
             }
             Shell::Conflict => {
-                self.raise_conflict_for_test("C:\\Users\\qa\\Documentos\\mapas\\protocolo-de-sepse-hospital-universitario.tmind".into())
+                self.raise_conflict_for_test("C:\\Users\\qa\\Documentos\\mapas\\protocolo-de-sepse-hospital-universitario.tmind".into(), true)
+            }
+            Shell::ConflictUnknown => {
+                self.raise_conflict_for_test("C:\\Users\\qa\\Documentos\\mapas\\protocolo-de-sepse-hospital-universitario.tmind".into(), false)
             }
         }
     }
@@ -1227,6 +1251,10 @@ impl LocalApp {
             craft_window::Frame::Desktop => {
                 egui::Panel::top("menu_bar").show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        // Off behind the file-changed dialog, like the toolbar.
+                        if self.conflict.is_some() {
+                            ui.disable();
+                        }
                         self.menus(ui);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.shell_buttons(ui));
                     });

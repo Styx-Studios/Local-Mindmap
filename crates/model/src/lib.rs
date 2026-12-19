@@ -95,25 +95,88 @@ impl MindNode {
 }
 
 /// One map, as the `.tmind` file holds it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+///
+/// The (de)serialization is written by hand for one reason: an explicit `null` in `id`, `title`,
+/// `createdAt` or `updatedAt` reads as `None` and is kept in [`MindMap::extra`], so the save writes the
+/// `null` back (a derived one would drop the key). A value set later wins over the kept `null`.
+#[derive(Clone, Debug, PartialEq)]
 pub struct MindMap {
     /// `None` when the file has no `id` (it stays out of the file on save).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// `None` when the file has no `title`; [`MindMap::title`] reads it as empty.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub nodes: Vec<MindNode>,
     /// Milliseconds since the Unix epoch, as the original app wrote them. `None` when the file has
     /// no `createdAt`: the date is not known, and none is made up.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<i64>,
     /// Stamped by every edit; `None` until then when the file has no `updatedAt`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,
-    #[serde(flatten)]
+    /// Fields this build does not know, and the explicit `null`s of the four above, kept verbatim.
     pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl Serialize for MindMap {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut out = serializer.serialize_map(None)?;
+        if let Some(id) = &self.id {
+            out.serialize_entry("id", id)?;
+        }
+        if let Some(title) = &self.title {
+            out.serialize_entry("title", title)?;
+        }
+        out.serialize_entry("nodes", &self.nodes)?;
+        if let Some(at) = self.created_at {
+            out.serialize_entry("createdAt", &at)?;
+        }
+        if let Some(at) = self.updated_at {
+            out.serialize_entry("updatedAt", &at)?;
+        }
+        let written = |key: &str| match key {
+            "id" => self.id.is_some(),
+            "title" => self.title.is_some(),
+            "createdAt" => self.created_at.is_some(),
+            "updatedAt" => self.updated_at.is_some(),
+            "nodes" => true,
+            _ => false,
+        };
+        for (key, value) in self.extra.iter().filter(|(key, _)| !written(key)) {
+            out.serialize_entry(key, value)?;
+        }
+        out.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for MindMap {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut object = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        let mut extra = BTreeMap::new();
+        let nodes = object.remove("nodes").ok_or_else(|| D::Error::missing_field("nodes"))?;
+        let nodes = serde_json::from_value(nodes).map_err(|e| D::Error::custom(format!("nodes: {e}")))?;
+        let id = optional(&mut object, &mut extra, "id")?;
+        let title = optional(&mut object, &mut extra, "title")?;
+        let created_at = optional(&mut object, &mut extra, "createdAt")?;
+        let updated_at = optional(&mut object, &mut extra, "updatedAt")?;
+        extra.extend(object);
+        Ok(Self { id, title, nodes, created_at, updated_at, extra })
+    }
+}
+
+/// One of the map's optional fields: absent or `null` is `None`, and a `null` is kept in `extra`.
+fn optional<T: serde::de::DeserializeOwned, E: serde::de::Error>(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    extra: &mut BTreeMap<String, serde_json::Value>,
+    key: &str,
+) -> Result<Option<T>, E> {
+    match object.remove(key) {
+        None => Ok(None),
+        Some(serde_json::Value::Null) => {
+            extra.insert(key.to_string(), serde_json::Value::Null);
+            Ok(None)
+        }
+        Some(value) => serde_json::from_value(value).map(Some).map_err(|e| E::custom(format!("{key}: {e}"))),
+    }
 }
 
 impl MindMap {

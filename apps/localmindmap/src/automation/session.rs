@@ -164,6 +164,8 @@ pub fn save(editor: &mut Editor, roots: Option<&Roots>, path: Option<&str>, over
     };
     let shown = display(&target);
     check(roots, &shown, Access::Write)?;
+    // What the person typed in a card and has not confirmed yet (the window's editor) is part of the map.
+    editor.commit_edit();
     let mut recreated = false;
     if editor.doc.is_own_file(&target) && !overwrite {
         match editor.doc.save_checked(&target).map_err(|e| format!("{shown}: {e}"))? {

@@ -1,5 +1,8 @@
 //! Saving over a file another program changed.
 //!
+//! What is typed in a card and not confirmed yet is confirmed first: it is part of what is saved (and
+//! of what the dialog asks about).
+//!
 //! Every save to the map's own file goes through [`LocalApp::save_own`]: Save (the menu, the toolbar,
 //! `Ctrl+S`, the palette), and the Save of the unsaved-changes prompt before a close, a New map, an Open
 //! or a dropped file. It compares the file with what this window last read or wrote there
@@ -9,20 +12,26 @@
 //! - gone (deleted or moved away, its folder still there): writes it again and says so in the message
 //!   strip;
 //! - changed: writes nothing and asks, in a modal: "Save a copy…" (the default, with the keyboard: Save
-//!   As, and the other program's file stays as it is), "Overwrite" (the person's explicit choice), or
+//!   As, and the other program's file stays as it is; with another file picker open it cannot start, so
+//!   the dialog stays and says why), "Overwrite" (the person's explicit choice), or
 //!   "Cancel" (nothing changes, the map keeps its unsaved edits). Whatever waited for the save - the
 //!   close, the other map - goes on only after a save that wrote; Cancel drops it;
 //! - unreadable (no permission, the folder gone): the save failed, said in the error strip.
 //!
+//! When the window does not know what the file held (a map recovered from a copy that did not keep
+//! it), any file there counts as changed, and the dialog says the app cannot tell, not that it changed.
+//!
 //! The dialog is modal: egui's modal layer keeps the clicks from the window behind it, the map's keys
 //! are suspended, the window's shortcuts wait and its `Esc` is the dialog's Cancel. The frame that
 //! raises it drops its remaining keys and draws the map disabled, so nothing typed or clicked in that
-//! same frame lands on the map. While it is up, the AI's answers wait (they would change the map the
-//! person is deciding about) and the control channel refuses commands that change the map or its file.
+//! same frame lands on the map; the menus, the toolbar and the top bar's buttons are drawn disabled too,
+//! so a click of that frame starts nothing behind it. While it is up, the AI's answers and the file
+//! pickers' answers wait (they would change the map the person is deciding about), and the control
+//! channel refuses commands that change the map or its file (reading and exporting go on).
 
 use std::path::PathBuf;
 
-use super::{LocalApp, Pending, Replace};
+use super::{LocalApp, Replace};
 use crate::doc::Saved;
 use crate::{i18n, tl};
 
@@ -55,6 +64,12 @@ pub(crate) struct Conflict {
     focused: bool,
     /// Where the keyboard was before: it goes back there when the dialog is dismissed.
     back_to: Option<egui::Id>,
+    /// The window knew what the file held (a stamp): the file changed. Without one (a map recovered
+    /// from a copy that did not keep it) the app cannot tell, and the dialog says so.
+    known: bool,
+    /// "Save a copy…" was chosen while another file picker was open: the dialog says why nothing
+    /// happened.
+    picker_busy: bool,
 }
 
 /// The modal's id: its area, and the dialog node a screen reader announces.
@@ -64,6 +79,8 @@ impl LocalApp {
     /// Writes the map to `path`, its own file, unless another program changed the file since this
     /// window read or wrote it (see the module). `then` follows a save that wrote.
     pub(super) fn save_own(&mut self, ctx: &egui::Context, path: PathBuf, then: Then) {
+        // What is typed in a card and not confirmed yet is part of the map being saved.
+        self.editor.commit_edit();
         match self.editor.doc.save_checked(&path) {
             Ok(Saved::Written) => {
                 self.after_write();
@@ -105,7 +122,8 @@ impl LocalApp {
     /// in the frame that asked must not reach the map behind the dialog.
     fn raise_conflict(&mut self, ctx: &egui::Context, path: PathBuf, then: Then) {
         let back_to = ctx.memory(|memory| memory.focused());
-        self.conflict = Some(Conflict { path, then, focused: false, back_to });
+        let known = self.editor.doc.disk.is_some();
+        self.conflict = Some(Conflict { path, then, focused: false, back_to, known, picker_busy: false });
         self.palette.close();
         self.editor.menu = None;
         ctx.input_mut(|input| input.events.clear());
@@ -133,6 +151,7 @@ impl LocalApp {
         let Some(conflict) = &self.conflict else { return };
         let name = file_name(&conflict.path);
         let take_focus = !conflict.focused;
+        let (known, picker_busy) = (conflict.known, conflict.picker_busy);
         let title = tl!("The file changed on disk");
         let mut answer = None;
         let id = egui::Id::unique(DIALOG);
@@ -140,12 +159,23 @@ impl LocalApp {
             ui.set_max_width(440.0);
             ui.label(egui::RichText::new(title).strong().size(16.0));
             ui.add_space(6.0);
-            ui.label(i18n::tr_fmt(
-                "{name} was changed by another program after this window opened or saved it. Saving here would replace those changes.",
-                &[("name", &name)],
-            ));
+            ui.label(if known {
+                i18n::tr_fmt(
+                    "{name} was changed by another program after this window opened or saved it. Saving here would replace those changes.",
+                    &[("name", &name)],
+                )
+            } else {
+                i18n::tr_fmt(
+                    "{name} is on disk, and this window cannot tell whether another program changed it since the recovered copy was taken. Saving here could replace those changes.",
+                    &[("name", &name)],
+                )
+            });
             ui.add_space(4.0);
             ui.label(tl!("Save a copy keeps the other version as it is, and this window goes on with the copy."));
+            if picker_busy {
+                ui.add_space(4.0);
+                ui.colored_label(ui.visuals().error_fg_color, tl!("A file dialog is already open. Finish it, then choose again."));
+            }
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 let copy = ui.button(tl!("Save a copy…"));
@@ -178,6 +208,14 @@ impl LocalApp {
 
     /// Acts on the answer; the dialog goes, and the keyboard goes back where it was.
     pub(crate) fn answer_conflict(&mut self, ctx: &egui::Context, answer: Answer) {
+        // One picker at a time: with another one open, Save As cannot start, and the dialog stays
+        // (what waited for the save keeps waiting) and says why.
+        if answer == Answer::SaveCopy && self.pickers.busy() {
+            if let Some(conflict) = &mut self.conflict {
+                conflict.picker_busy = true;
+            }
+            return;
+        }
         let Some(conflict) = self.conflict.take() else { return };
         self.refocus = conflict.back_to;
         ctx.request_repaint();
@@ -189,13 +227,12 @@ impl LocalApp {
             Answer::SaveCopy => {
                 // The close or the other map waits for the copy, as after Save on a map never saved:
                 // the Save As answer goes on with it, and a cancelled picker drops it.
-                if let Then::Replace(what) = conflict.then {
-                    self.replace_after_save = Some(what);
-                }
-                self.ask_save_as(ctx);
-                if self.pending != Some(Pending::SaveAs) {
+                if self.ask_save_as(ctx) {
+                    if let Then::Replace(what) = conflict.then {
+                        self.replace_after_save = Some(what);
+                    }
+                } else {
                     self.close.picker_cancelled();
-                    self.replace_after_save = None;
                 }
             }
             Answer::Cancel => self.go_on(ctx, false, conflict.then),
@@ -204,8 +241,8 @@ impl LocalApp {
 
     /// Puts the dialog up for `path` as a save would, for the tests that draw it.
     #[cfg(test)]
-    pub(crate) fn raise_conflict_for_test(&mut self, path: PathBuf) {
-        self.conflict = Some(Conflict { path, then: Then::Stay, focused: false, back_to: None });
+    pub(crate) fn raise_conflict_for_test(&mut self, path: PathBuf, known: bool) {
+        self.conflict = Some(Conflict { path, then: Then::Stay, focused: false, back_to: None, known, picker_busy: false });
     }
 }
 
