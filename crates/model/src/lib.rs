@@ -6,7 +6,9 @@
 //! each node with `id`, `text`, `parentId` and, when it has them, `collapsed`, `color`, `note`,
 //! `width`, `fontSize` and `side`. Two rules come from "the map is the user's":
 //!
-//! - every optional field is optional on read, so a hand-edited or older file opens;
+//! - every optional field is optional on read, so a hand-edited or older file opens; the map's own
+//!   `id`, `title`, `createdAt` and `updatedAt` too, and a field the file did not have is not written
+//!   back on save (the app does not invent a date or a name), except `updatedAt`, which an edit stamps;
 //! - a field this build does not know is carried in [`MindNode::extra`]/[`MindMap::extra`] and
 //!   written back, so opening and saving a map never drops what another version wrote.
 //!
@@ -96,12 +98,20 @@ impl MindNode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MindMap {
-    pub id: String,
-    pub title: String,
+    /// `None` when the file has no `id` (it stays out of the file on save).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// `None` when the file has no `title`; [`MindMap::title`] reads it as empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub nodes: Vec<MindNode>,
-    /// Milliseconds since the Unix epoch, as the original app wrote them.
-    pub created_at: i64,
-    pub updated_at: i64,
+    /// Milliseconds since the Unix epoch, as the original app wrote them. `None` when the file has
+    /// no `createdAt`: the date is not known, and none is made up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<i64>,
+    /// Stamped by every edit; `None` until then when the file has no `updatedAt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -111,7 +121,12 @@ impl MindMap {
     pub fn new(title: impl Into<String>, root_text: impl Into<String>) -> Self {
         let now = now_ms();
         let root = MindNode::new(new_id(), root_text, None);
-        Self { id: new_id(), title: title.into(), nodes: vec![root], created_at: now, updated_at: now, extra: BTreeMap::new() }
+        Self { id: Some(new_id()), title: Some(title.into()), nodes: vec![root], created_at: Some(now), updated_at: Some(now), extra: BTreeMap::new() }
+    }
+
+    /// The title, empty when the file has none.
+    pub fn title(&self) -> &str {
+        self.title.as_deref().unwrap_or_default()
     }
 
     /// The root: the FIRST node with no parent.
@@ -182,7 +197,7 @@ impl MindMap {
     }
 
     fn touch(&mut self) {
-        self.updated_at = now_ms();
+        self.updated_at = Some(now_ms());
     }
 
     /// Runs `edit` on one node and stamps `updated_at` when it changed something.
@@ -541,7 +556,7 @@ mod tests {
 
     /// A map whose ids are the texts, so an assertion reads like the picture it describes.
     fn map(nodes: Vec<MindNode>) -> MindMap {
-        MindMap { id: "m".into(), title: "t".into(), nodes, created_at: 0, updated_at: 0, extra: BTreeMap::new() }
+        MindMap { id: Some("m".into()), title: Some("t".into()), nodes, created_at: Some(0), updated_at: Some(0), extra: BTreeMap::new() }
     }
 
     fn node(id: &str, parent: Option<&str>) -> MindNode {
@@ -881,9 +896,10 @@ mod tests {
     #[test]
     fn every_edit_stamps_the_update_time() {
         let mut map = map(vec![node("r", None)]);
-        map.updated_at = 0;
+        map.updated_at = None;
         map.set_text("r", "novo");
-        assert!(map.updated_at > 0);
+        assert!(map.updated_at.is_some_and(|at| at > 0), "an edit stamps even a map whose file had no updatedAt");
+        assert_eq!(map.created_at, Some(0), "an edit leaves the creation date alone");
     }
 
     #[test]

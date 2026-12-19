@@ -18,7 +18,7 @@ fn fixture(name: &str) -> PathBuf {
 #[test]
 fn a_map_written_by_the_other_app_opens_with_every_field() {
     let map = map_io::load(&fixture("sepse.tmind")).expect("the fixture opens");
-    assert_eq!(map.title, "Protocolo de sepse");
+    assert_eq!(map.title(), "Protocolo de sepse");
     assert_eq!(map.nodes.len(), 13);
     assert_eq!(map.root_id(), Some("r00t4a1c"));
 
@@ -105,7 +105,7 @@ fn a_duplicated_root_uses_the_first_one_everywhere() {
 #[test]
 fn a_real_file_from_the_original_app_opens_and_lays_out() {
     let map = map_io::load(&fixture("real-app.tmind")).expect("the real file opens");
-    assert_eq!(map.title, "Novo mapa");
+    assert_eq!(map.title(), "Novo mapa");
     assert_eq!(map.nodes.len(), 17);
     assert_eq!(map.root().map(|n| n.text.as_str()), Some("Mapa Mental"));
     // The root carries a custom width: the resize handle was used on it in the original app.

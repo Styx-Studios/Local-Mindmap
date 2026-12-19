@@ -573,7 +573,7 @@ impl LocalApp {
     }
 
     fn ask_save_as(&mut self, ctx: &egui::Context) {
-        let name = localmindmap_io::suggested_name(&self.editor.doc.map.title);
+        let name = localmindmap_io::suggested_name(self.editor.doc.map.title());
         self.pending = Some(Pending::SaveAs);
         if !self.pickers.ask_save_file(ctx, tl!("Save the mind map"), &name, Some((tl!("Mind map"), MAP_EXTENSIONS))) {
             log::debug!("a file picker is already open");
@@ -583,7 +583,7 @@ impl LocalApp {
 
     /// Asks where to write an export, with the map's own name and the format's extension.
     fn ask_export(&mut self, ctx: &egui::Context, kind: edit::ExportKind) {
-        let stem = localmindmap_io::suggested_name(&self.editor.doc.map.title);
+        let stem = localmindmap_io::suggested_name(self.editor.doc.map.title());
         let stem = stem.strip_suffix(".tmind").unwrap_or(&stem).to_string();
         let name = format!("{stem}.{}", kind.extension());
         self.pending = Some(Pending::Export(kind));
@@ -999,7 +999,7 @@ impl LocalApp {
             // A copy offered without a folder behind it: the dialog only.
             Shell::Recover => {
                 let mut map = self.editor.doc.map.clone();
-                map.title = "Recovered".into();
+                map.title = Some("Recovered".into());
                 self.offers.push_back(recovery::Found {
                     id: "test".into(),
                     path: Some("C:\\Users\\qa\\Documentos\\mapas\\protocolo-de-sepse-hospital-universitario.tmind".into()),

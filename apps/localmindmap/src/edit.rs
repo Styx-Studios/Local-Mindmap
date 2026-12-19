@@ -1183,11 +1183,11 @@ impl Editor {
         let before = self.doc.map.clone();
         let now = localmindmap_model::now_ms();
         let mut map = localmindmap_model::MindMap {
-            id: localmindmap_model::new_id(),
-            title,
+            id: Some(localmindmap_model::new_id()),
+            title: Some(title),
             nodes,
-            created_at: now,
-            updated_at: now,
+            created_at: Some(now),
+            updated_at: Some(now),
             extra: Default::default(),
         };
         if color_branches && let Some(root) = map.root_id().map(str::to_string) {

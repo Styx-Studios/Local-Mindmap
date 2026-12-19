@@ -75,7 +75,7 @@ mod tests {
         assert_eq!(doc.file_label("x"), "mapa.tmind");
 
         let opened = Document::open(&path).expect("open");
-        assert_eq!(opened.map.title, "Mapa");
+        assert_eq!(opened.map.title(), "Mapa");
         assert_eq!(opened.path.as_deref(), Some(path.as_path()));
         let _ = std::fs::remove_dir_all(&dir);
     }

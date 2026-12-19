@@ -632,10 +632,10 @@ fn the_generate_dialog_replaces_the_map_with_the_answer() {
     shot(&mut harness, "ai-generate-dialog");
 
     harness.get_by_label("Generate").click();
-    wait_for(&mut harness, |editor| editor.doc.map.title == "Sepse");
+    wait_for(&mut harness, |editor| editor.doc.map.title() == "Sepse");
 
     let map = &harness.state().doc.map;
-    assert_eq!(map.title, "Sepse");
+    assert_eq!(map.title(), "Sepse");
     let texts: Vec<&str> = map.nodes.iter().map(|n| n.text.as_str()).collect();
     assert_eq!(texts, ["Sepse", "Reconhecimento", "Conduta"]);
     assert_eq!(map.root().map(|n| n.text.as_str()), Some("Sepse"));
@@ -656,7 +656,7 @@ fn the_generate_dialog_asks_in_the_language_of_the_topic() {
     harness.state_mut().ai.generate_topic = Some("Estudar para uma prova de biologia celular: organelas, membrana e divisão celular".into());
     harness.run_steps(2);
     harness.get_by_label("Generate").click();
-    wait_for(&mut harness, |editor| editor.doc.map.title.starts_with("Estudar"));
+    wait_for(&mut harness, |editor| editor.doc.map.title().starts_with("Estudar"));
 
     let seen = seen.lock().expect("the recorded request");
     match seen.as_slice() {
@@ -990,7 +990,7 @@ fn a_failing_model_shows_the_reason() {
 
     assert_eq!(harness.state().ai.error.as_deref(), Some("invalid API key"));
     // The map is untouched.
-    assert_eq!(harness.state().doc.map.title, "Protocolo de sepse");
+    assert_eq!(harness.state().doc.map.title(), "Protocolo de sepse");
     shot(&mut harness, "ai-error");
 }
 

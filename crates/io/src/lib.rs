@@ -195,15 +195,30 @@ mod tests {
         let map = sample();
         save(&map, &path).expect("first save");
         let mut changed = map.clone();
-        changed.title = "Outro".into();
+        changed.title = Some("Outro".into());
         save(&changed, &path).expect("second save");
         let loaded = load(&path).expect("load");
-        assert_eq!(loaded.title, "Outro");
+        assert_eq!(loaded.title.as_deref(), Some("Outro"));
         // No temporary file is left behind on the happy path.
         let leftovers: Vec<_> =
             std::fs::read_dir(&dir).expect("dir").flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file without `createdAt` (or `updatedAt`, `id`, `title`) opens, and saving it back adds
+    /// none of them: the app does not invent a date or a name the file never had.
+    #[test]
+    fn a_file_without_the_map_fields_opens_and_saves_without_them() {
+        let text = r#"{"nodes":[{"id":"r","text":"R","parentId":null}]}"#;
+        let map = parse(text).expect("a map without createdAt, updatedAt, id and title opens");
+        assert_eq!((map.created_at, map.updated_at), (None, None));
+        assert_eq!((map.id.as_deref(), map.title.as_deref()), (None, None));
+        let back = to_json(&map).expect("serialize");
+        let value: serde_json::Value = serde_json::from_str(&back).expect("json");
+        let keys: Vec<&String> = value.as_object().expect("object").keys().collect();
+        assert_eq!(keys, ["nodes"], "saving added a field the file did not have: {back}");
+        assert_eq!(parse(&back).expect("parse"), map, "the round trip is exact");
     }
 
     /// Each of the map's `id`, `title`, `createdAt` and `updatedAt` is optional on its own: a file

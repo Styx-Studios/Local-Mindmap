@@ -83,7 +83,7 @@ fn recover_opens_the_lost_map_unsaved_with_its_file() {
     h.run_steps(3);
 
     let doc = &h.state().editor.doc;
-    assert_eq!(doc.map.title, "Lost plan");
+    assert_eq!(doc.map.title(), "Lost plan");
     assert!(doc.map.nodes.iter().any(|n| n.text == "an idea that was never saved"));
     assert!(doc.dirty, "a recovered map is unsaved");
     assert_eq!(doc.path.as_deref(), Some(original.as_path()), "Ctrl+S saves where the map used to be");
@@ -97,7 +97,7 @@ fn recover_opens_the_lost_map_unsaved_with_its_file() {
     h.state_mut().run_command(&ctx, "file.save");
     h.run_steps(3);
     assert!(!h.state().editor.doc.dirty);
-    assert_eq!(localmindmap_io::load(&original).expect("saved").title, "Lost plan");
+    assert_eq!(localmindmap_io::load(&original).expect("saved").title(), "Lost plan");
     assert!(copies(&root).is_empty(), "a saved map has no copy");
     h.state_mut().shutdown_recovery();
     let _ = std::fs::remove_dir_all(&root);

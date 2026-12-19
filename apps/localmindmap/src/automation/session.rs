@@ -116,7 +116,7 @@ impl Session {
 pub fn state(editor: &Editor) -> Value {
     let doc = &editor.doc;
     json!({
-        "title": doc.map.title,
+        "title": doc.map.title(),
         "path": doc.path.as_deref().map(display),
         "dirty": doc.dirty,
         "count": doc.map.nodes.len(),
@@ -130,7 +130,7 @@ pub fn state(editor: &Editor) -> Value {
 pub fn new_map(editor: &mut Editor, title: Option<&str>, root: Option<&str>) -> Result<Value, String> {
     let mut doc = edit::new_document();
     if let Some(title) = title {
-        doc.map.title = title.to_string();
+        doc.map.title = Some(title.to_string());
     }
     if let Some(root) = root {
         let id = doc.root_id().ok_or("the new map has no root")?;

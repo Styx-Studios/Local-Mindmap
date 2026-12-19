@@ -206,7 +206,7 @@ mod tests {
     use localmindmap_model::MindNode;
 
     fn map(nodes: Vec<MindNode>) -> MindMap {
-        MindMap { id: "m".into(), title: "m".into(), nodes, created_at: 0, updated_at: 0, extra: Default::default() }
+        MindMap { id: Some("m".into()), title: Some("m".into()), nodes, created_at: Some(0), updated_at: Some(0), extra: Default::default() }
     }
 
     /// A PNG starts with its signature, carries IHDR with the size and ends with IEND.

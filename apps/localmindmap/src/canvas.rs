@@ -877,7 +877,7 @@ mod tests {
 
     #[test]
     fn an_empty_map_fits_without_panicking() {
-        let map = MindMap { id: "m".into(), title: "t".into(), nodes: Vec::new(), created_at: 0, updated_at: 0, extra: Default::default() };
+        let map = MindMap { id: None, title: None, nodes: Vec::new(), created_at: None, updated_at: None, extra: Default::default() };
         let mut view = CanvasView::default();
         view.fit(&map, rect());
         assert_eq!(view.zoom, 1.0);

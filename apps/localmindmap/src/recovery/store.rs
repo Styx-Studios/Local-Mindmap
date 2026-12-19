@@ -370,7 +370,7 @@ mod tests {
         assert!(scan.unreadable.is_empty());
         assert_eq!(scan.found.len(), 1);
         let found = &scan.found[0];
-        assert_eq!(found.map.title, "Plan");
+        assert_eq!(found.map.title(), "Plan");
         assert_eq!(found.path.as_deref(), Some(original.as_path()));
         assert_eq!(found.taken_at, 1_700_000_000);
         let _ = fs::remove_dir_all(&root);
