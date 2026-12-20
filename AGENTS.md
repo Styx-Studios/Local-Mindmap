@@ -77,8 +77,9 @@ changing anything:** the rules below are the summary, not the whole.
   panel's note, never sent back to the model), "Nothing was changed" after an answer and the count after
   an insert, so the model's prose never confirms an edit; a chat with no connection offers the form), `close.rs` (save-before-close: the close state machine and the
   Save/Don't save/Cancel modal), `recovery/` (crash recovery: `store.rs` is the folder of copies, one
-  session per running window told apart by an exclusive lock on `<id>.lock`, atomic writes (the `<id>.<n>.tmp` a
-  crash mid-write leaves is removed once its session is gone), unreadable copies renamed to `*.recovery.unreadable`; `mod.rs` the cadence and `default_root`, the one place that reads
+  session per running window told apart by an exclusive lock on `<id>.lock`, atomic writes (once its session is gone, a whole
+  `<id>.<n>.tmp` a crash left takes the copy's place when it is newer, and only a cut or older one is deleted; the lock
+  is made as `<id>.lock.new` and renamed once locked), unreadable copies renamed to `*.recovery.unreadable`; `mod.rs` the cadence and `default_root`, the one place that reads
   `LOCALMINDMAP_RECOVERY_DIR`; `prompt.rs` the Recover/Discard modal), `crash.rs` (the panic hook that appends to
   `logs/crash.log`; `tests/crash_log.rs` runs the debug binary with `LOCALMINDMAP_TEST_PANIC`, a switch release
   builds do not have, and checks the record), `logging.rs` (the `log::` records:

@@ -7,11 +7,17 @@
 //! held belongs to a window still running and is left alone. A process id alone would not do: ids are
 //! reused, and a live process with the old id would hide a copy forever.
 //!
-//! A copy is written to a temporary file with a unique name, synced to disk and renamed over the
-//! previous copy, so a crash during the write leaves the previous copy whole; the temporary file it
-//! leaves (`<id>.<n>.tmp`) is removed by the next scan once its session is gone. A copy that cannot be
-//! read is renamed aside (`<id>.recovery.unreadable`) and reported once, never deleted: it may still
-//! hold the user's work.
+//! The lock file is made under a name the scan does not take for a lock (`<id>.lock.new`), locked, and
+//! only then renamed to `<id>.lock`, so no other window ever sees the lock of a running window unlocked.
+//!
+//! A copy is written to a temporary file with a unique name (`<id>.<n>.tmp`), synced to disk and
+//! renamed over the previous copy, so a crash during the write leaves the previous copy whole. A crash
+//! after the sync and before the rename leaves the newest copy in the temporary file: once its session
+//! is gone, the scan reads it and, when it is newer than the copy (or there is no readable copy),
+//! renames it over the copy and offers it. Only a temporary file that is not whole JSON (cut by the
+//! crash) or that is older than a readable copy is deleted. A copy that cannot be read is renamed
+//! aside (`<id>.recovery.unreadable`) and reported once, never deleted: it may still hold the user's
+//! work.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -29,6 +35,10 @@ const COPY_EXT: &str = "recovery";
 const LOCK_EXT: &str = "lock";
 /// The extension of the temporary file a copy is written to: `<id>.<n>.tmp`.
 const TEMP_EXT: &str = "tmp";
+/// What a lock file is called until it is locked: `<id>.lock` + this.
+const LOCK_NEW: &str = ".new";
+/// A `<id>.lock.new` older than this, and not locked, was left by a window that died while it opened.
+const LOCK_NEW_STALE: std::time::Duration = std::time::Duration::from_secs(60);
 /// What an unreadable copy is renamed to: `<id>.recovery` + this.
 const UNREADABLE: &str = ".unreadable";
 /// The version of the copy's JSON. A copy of another version is not guessed at: it is set aside.
@@ -110,8 +120,18 @@ impl Store {
     pub fn open(root: PathBuf) -> io::Result<Self> {
         private_dir(&root)?;
         let id = new_id();
-        let own = private_file(&root.join(format!("{id}.{LOCK_EXT}")), true)?;
-        own.try_lock().map_err(io::Error::other)?;
+        // Locked before it takes the name a scan looks for: a scan in between would take the lock,
+        // see a gone session and delete the file. The lock lives on the open file, so it survives the
+        // rename (Windows opens files shareable for delete, which a rename needs; on Unix `flock`
+        // belongs to the file, not the name).
+        let new = root.join(format!("{id}.{LOCK_EXT}{LOCK_NEW}"));
+        let own = private_file(&new, true)?;
+        let locked = own.try_lock().map_err(io::Error::other).and_then(|()| fs::rename(&new, root.join(format!("{id}.{LOCK_EXT}"))));
+        if let Err(e) = locked {
+            drop(own);
+            remove_quietly(&new);
+            return Err(e);
+        }
         Ok(Self { root, id, _own: own, held: BTreeMap::new() })
     }
 
@@ -143,7 +163,8 @@ impl Store {
         };
         let mut copies = Vec::new();
         let mut locks = Vec::new();
-        let mut temps = Vec::new();
+        let mut temps: BTreeMap<String, Vec<(u64, PathBuf)>> = BTreeMap::new();
+        let mut half_locks = Vec::new();
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
@@ -151,61 +172,71 @@ impl Store {
                 copies.push(id.to_string());
             } else if let Some(id) = name.strip_suffix(&format!(".{LOCK_EXT}")).filter(|id| id_ok(id)) {
                 locks.push(id.to_string());
-            } else if let Some(id) = temp_owner(name) {
-                temps.push((id.to_string(), entry.path()));
+            } else if let Some((id, n)) = temp_owner(name) {
+                temps.entry(id.to_string()).or_default().push((n, entry.path()));
+            } else if name.strip_suffix(&format!(".{LOCK_EXT}{LOCK_NEW}")).is_some_and(session_id) {
+                half_locks.push(entry.path());
             }
+        }
+        // The temporary files first, while their session's lock is held: one may hold the newest
+        // copy, which then takes the copy's place before the copies are read.
+        let mut taken = BTreeMap::new();
+        for (id, files) in temps {
+            if id == self.id || self.held.contains_key(&id) {
+                continue;
+            }
+            let Some(lock) = self.take_lock(&id) else { continue };
+            if self.settle_temps(&id, files, &mut scan) && !copies.contains(&id) {
+                copies.push(id.clone());
+            }
+            taken.insert(id, lock);
         }
         for id in copies {
             if id == self.id || self.held.contains_key(&id) {
                 continue;
             }
-            let Some(lock) = self.take_lock(&id) else { continue };
+            let Some(lock) = taken.remove(&id).or_else(|| self.take_lock(&id)) else { continue };
             let path = self.copy_path(&id);
             match read_copy(&path) {
+                // Gone since the folder was listed (another window settled it).
+                Err(Unread::Missing) => {}
                 Ok(copy) => {
                     self.held.insert(id.clone(), lock);
                     let disk = copy.disk.map(|d| Stamp { len: d.len, hash: d.hash });
                     scan.found.push(Found { id, path: copy.path, disk, taken_at: copy.taken_at, map: copy.map });
                 }
                 Err(e) => {
-                    log::warn!("recovery: {} could not be read ({e}); it is kept aside", path.display());
-                    let mut aside = path.clone().into_os_string();
-                    aside.push(UNREADABLE);
-                    let aside = PathBuf::from(aside);
-                    match fs::rename(&path, &aside) {
-                        Ok(()) => {
-                            drop(lock);
-                            remove_quietly(&self.lock_path(&id));
-                            scan.unreadable.push(aside);
-                        }
+                    if let Some(aside) = self.set_aside(&path, &e) {
+                        drop(lock);
+                        remove_quietly(&self.lock_path(&id));
+                        scan.unreadable.push(aside);
+                    } else {
                         // Left where it is, it is reported again at the next start: better than lost.
-                        Err(e) => {
-                            log::warn!("recovery: {} could not be renamed aside: {e}", path.display());
-                            scan.unreadable.push(path);
-                        }
+                        scan.unreadable.push(path);
                     }
                 }
             }
         }
-        // A crash between writing the temporary file and renaming it over the copy leaves the
-        // temporary file behind; the copy before it is whole, so the temporary one only takes room.
-        // It is removed once its session is known to be gone: its lock is one this window holds (a
-        // copy it found) or one it can take. A running window's write in progress is never touched.
-        for (id, path) in temps {
-            if id == self.id || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
-                continue;
-            }
-            if self.held.contains_key(&id) {
-                remove_quietly(&path);
-                continue;
-            }
-            let Some(lock) = self.take_lock(&id) else { continue };
-            remove_quietly(&path);
+        // Sessions whose temporary files were all settled and that have no copy keep no lock file
+        // (taking the lock created one when the session had none left).
+        for (id, lock) in taken {
             drop(lock);
-            // Taking the lock creates its file when the session had none left; a session without a
-            // copy keeps no lock file (the same tidying as below).
             if !self.copy_path(&id).exists() {
                 remove_quietly(&self.lock_path(&id));
+            }
+        }
+        // A window that died between making its lock file and renaming it leaves `<id>.lock.new`.
+        // A window opening right now holds that file for an instant, locked or about to be: only an
+        // old one that is free is removed.
+        for path in half_locks {
+            let old = fs::symlink_metadata(&path).ok().filter(fs::Metadata::is_file).and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok());
+            if !old.is_some_and(|age| age > LOCK_NEW_STALE) {
+                continue;
+            }
+            let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else { continue };
+            if file.try_lock().is_ok() {
+                drop(file);
+                remove_quietly(&path);
             }
         }
         // A session that ended with nothing unsaved (or crashed before its first copy) leaves its
@@ -221,6 +252,68 @@ impl Store {
         }
         scan.found.sort_by_key(|f| f.taken_at);
         scan
+    }
+
+    /// Settles the temporary files of the gone session `id` (its lock is held): the newest whole one
+    /// (latest `taken_at`, then latest `<n>`) takes the copy's place when there is no readable copy
+    /// or it is not older than the copy; the whole ones older than the copy that stays are deleted;
+    /// the ones cut by a crash are deleted. Returns whether a temporary file became the copy.
+    fn settle_temps(&self, id: &str, files: Vec<(u64, PathBuf)>, scan: &mut Scan) -> bool {
+        let mut whole = Vec::new();
+        for (n, path) in files {
+            if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            match read_copy(&path) {
+                Ok(copy) => whole.push((copy.taken_at, n, path)),
+                // Cut short by the crash: the copy before it is whole, nothing of the user's is lost.
+                Err(Unread::Cut(_)) => remove_quietly(&path),
+                // Whole but not one this version reads (another version, too large): not guessed at.
+                Err(e) => log::warn!("recovery: {} could not be read ({e}); it is left where it is", path.display()),
+            }
+        }
+        whole.sort_by_key(|(taken_at, n, _)| (*taken_at, *n));
+        let Some((newest, _, newest_path)) = whole.pop() else { return false };
+        let copy_path = self.copy_path(id);
+        let promote = match read_copy(&copy_path) {
+            Ok(copy) => copy.taken_at <= newest,
+            Err(Unread::Missing) => true,
+            Err(e) => {
+                // The unreadable copy keeps what it always had: set aside and reported, never deleted.
+                let Some(aside) = self.set_aside(&copy_path, &e) else { return false };
+                scan.unreadable.push(aside);
+                true
+            }
+        };
+        if promote {
+            if let Err(e) = fs::rename(&newest_path, &copy_path) {
+                log::warn!("recovery: {} could not take the copy's place: {e}", newest_path.display());
+                return false;
+            }
+            sync_dir(&self.root);
+        } else {
+            whole.push((newest, 0, newest_path));
+        }
+        // What is left is older than the copy now in place.
+        for (_, _, path) in whole {
+            remove_quietly(&path);
+        }
+        promote
+    }
+
+    /// Renames the unreadable copy at `path` to `<path>.unreadable`; `None` when it stays put.
+    fn set_aside(&self, path: &Path, why: &Unread) -> Option<PathBuf> {
+        log::warn!("recovery: {} could not be read ({why}); it is kept aside", path.display());
+        let mut aside = path.to_path_buf().into_os_string();
+        aside.push(UNREADABLE);
+        let aside = PathBuf::from(aside);
+        match fs::rename(path, &aside) {
+            Ok(()) => Some(aside),
+            Err(e) => {
+                log::warn!("recovery: {} could not be renamed aside: {e}", path.display());
+                None
+            }
+        }
     }
 
     /// The lock of session `id`, when its window is gone; `None` while it runs (or the lock cannot
@@ -318,30 +411,69 @@ fn id_ok(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// The session of a temporary copy, named `<id>.<n>.tmp` exactly as [`Store::write_copy`] names it;
-/// `None` for any other name.
-fn temp_owner(name: &str) -> Option<&str> {
-    let (id, n) = name.strip_suffix(&format!(".{TEMP_EXT}"))?.rsplit_once('.')?;
-    let counter = !n.is_empty() && n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit());
-    (counter && id_ok(id)).then_some(id)
+/// The shape of an id [`new_id`] makes: decimal process id, lowercase hex time, decimal counter.
+fn session_id(id: &str) -> bool {
+    let mut parts = id.split('-');
+    let dec = |p: &str| !p.is_empty() && p.len() <= 20 && p.bytes().all(|b| b.is_ascii_digit());
+    let hex = |p: &str| !p.is_empty() && p.len() <= 32 && p.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let shape =
+        matches!((parts.next(), parts.next(), parts.next(), parts.next()), (Some(pid), Some(time), Some(n), None) if dec(pid) && hex(time) && dec(n));
+    shape && id_ok(id)
 }
 
-fn read_copy(path: &Path) -> Result<CopyIn, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+/// The session and the counter of a temporary copy, named `<id>.<n>.tmp` exactly as
+/// [`Store::write_copy`] names it; `None` for any other name.
+fn temp_owner(name: &str) -> Option<(&str, u64)> {
+    let (id, n) = name.strip_suffix(&format!(".{TEMP_EXT}"))?.rsplit_once('.')?;
+    let n = n.bytes().all(|b| b.is_ascii_digit()).then(|| n.parse().ok()).flatten()?;
+    session_id(id).then_some((id, n))
+}
+
+/// Why a copy was not read.
+#[derive(Debug)]
+enum Unread {
+    /// There is no file.
+    Missing,
+    /// The bytes are not whole JSON: a write cut short.
+    Cut(String),
+    /// Anything else: not a regular file, too large, another version, a map without a root, an
+    /// error reading it.
+    Other(String),
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unread::Missing => f.write_str("there is no file"),
+            Unread::Cut(e) | Unread::Other(e) => f.write_str(e),
+        }
+    }
+}
+
+fn read_copy(path: &Path) -> Result<CopyIn, Unread> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Unread::Missing),
+        Err(e) => return Err(Unread::Other(e.to_string())),
+    };
     if !meta.is_file() {
-        return Err("not a regular file".into());
+        return Err(Unread::Other("not a regular file".into()));
     }
     if meta.len() > MAX_COPY_BYTES {
-        return Err("the copy is too large".into());
+        return Err(Unread::Other("the copy is too large".into()));
     }
-    let mut text = String::new();
-    File::open(path).and_then(|f| f.take(MAX_COPY_BYTES + 1).read_to_string(&mut text)).map_err(|e| e.to_string())?;
-    let copy: CopyIn = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    File::open(path).and_then(|f| f.take(MAX_COPY_BYTES + 1).read_to_end(&mut bytes)).map_err(|e| Unread::Other(e.to_string()))?;
+    // Bytes, not text: a write cut inside a character is a cut write too, not a reading error.
+    let copy: CopyIn = serde_json::from_slice(&bytes).map_err(|e| match e.classify() {
+        serde_json::error::Category::Syntax | serde_json::error::Category::Eof => Unread::Cut(e.to_string()),
+        serde_json::error::Category::Data | serde_json::error::Category::Io => Unread::Other(e.to_string()),
+    })?;
     if copy.version != FORMAT {
-        return Err(format!("unknown copy version {}", copy.version));
+        return Err(Unread::Other(format!("unknown copy version {}", copy.version)));
     }
     if copy.map.root().is_none() {
-        return Err("the map has no root".into());
+        return Err(Unread::Other("the map has no root".into()));
     }
     Ok(copy)
 }
@@ -585,14 +717,15 @@ mod tests {
         fs::write(root.join(format!("{id}.3.tmp")), b"{ half a copy").expect("temp");
         drop(crashed);
         // A session whose lock file is gone too (its copy was settled, the temporary file was not).
-        fs::write(root.join("77-ab.0.tmp"), b"{").expect("temp");
+        fs::write(root.join("77-1ab-0.0.tmp"), b"{").expect("temp");
 
         let mut fresh = Store::open(root.clone()).expect("open");
         let scan = fresh.scan();
         assert_eq!(scan.found.len(), 1, "the copy itself is still offered");
+        assert_eq!(scan.found[0].map.title(), "Before");
         assert!(!root.join(format!("{id}.3.tmp")).exists(), "{:?}", names(&root));
-        assert!(!root.join("77-ab.0.tmp").exists(), "{:?}", names(&root));
-        assert!(!root.join("77-ab.lock").exists(), "no lock file is left for a gone session: {:?}", names(&root));
+        assert!(!root.join("77-1ab-0.0.tmp").exists(), "{:?}", names(&root));
+        assert!(!root.join("77-1ab-0.lock").exists(), "no lock file is left for a gone session: {:?}", names(&root));
         drop(fresh);
         let _ = fs::remove_dir_all(&root);
     }
@@ -617,19 +750,150 @@ mod tests {
     fn files_that_only_look_like_a_temporary_copy_are_left_alone() {
         let root = scratch("lookalike-temp");
         fs::create_dir_all(&root).expect("dir");
-        let lookalikes =
-            ["notes.tmp", "123-abc.tmp", "123-abc.x.tmp", "123-abc.1a.tmp", "123 abc.1.tmp", "123-abc.1.tmp.bak", "123-abc..tmp", ".1.tmp"];
+        let lookalikes = [
+            "notes.tmp",
+            "123-abc.tmp",
+            "123-abc.x.tmp",
+            "123-abc.1a.tmp",
+            "123 abc.1.tmp",
+            "123-abc.1.tmp.bak",
+            "123-abc..tmp",
+            ".1.tmp",
+            "notes.1.tmp",
+            "backup.2.tmp",
+            "123-abc.1.tmp",
+            "12-ABC-0.1.tmp",
+            "12-abc-0-1.1.tmp",
+            "-abc-0.1.tmp",
+        ];
         for name in lookalikes {
             fs::write(root.join(name), b"not ours").expect("write");
         }
         // A folder with the exact shape of the name is not a file this module wrote either.
-        fs::create_dir_all(root.join("55-cd.2.tmp")).expect("dir");
+        fs::create_dir_all(root.join("55-cd-0.2.tmp")).expect("dir");
         let mut store = Store::open(root.clone()).expect("open");
         store.scan();
         for name in lookalikes {
             assert!(root.join(name).exists(), "{name} was removed: {:?}", names(&root));
         }
-        assert!(root.join("55-cd.2.tmp").is_dir());
+        assert!(root.join("55-cd-0.2.tmp").is_dir());
+        drop(store);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Turns the copy `store` just wrote into the temporary file `<id>.<n>.tmp`: what a crash after
+    /// the temporary file was synced and before its rename leaves.
+    fn as_temp(store: &Store, n: u32) -> PathBuf {
+        let temp = store.root.join(format!("{}.{n}.tmp", store.id));
+        fs::rename(store.own_copy(), &temp).expect("rename");
+        temp
+    }
+
+    #[test]
+    fn a_complete_temporary_file_is_offered_when_it_is_the_only_copy() {
+        let root = scratch("temp-only");
+        let crashed = Store::open(root.clone()).expect("open");
+        crashed.write(&map("Only here"), None, 7).expect("write");
+        let temp = as_temp(&crashed, 0);
+        drop(crashed);
+        let mut fresh = Store::open(root.clone()).expect("open");
+        let scan = fresh.scan();
+        assert_eq!(scan.found.len(), 1, "{:?}", names(&root));
+        assert_eq!(scan.found[0].map.title(), "Only here");
+        assert_eq!(scan.found[0].taken_at, 7);
+        assert!(!temp.exists(), "promoted to the copy: {:?}", names(&root));
+        drop(fresh);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_temporary_file_newer_than_the_copy_is_the_one_offered() {
+        let root = scratch("temp-newer");
+        let crashed = Store::open(root.clone()).expect("open");
+        crashed.write(&map("Newer"), None, 20).expect("write");
+        as_temp(&crashed, 1);
+        crashed.write(&map("Same second, earlier write"), None, 20).expect("write");
+        as_temp(&crashed, 0);
+        crashed.write(&map("Older"), None, 10).expect("write");
+        drop(crashed);
+        let mut fresh = Store::open(root.clone()).expect("open");
+        let scan = fresh.scan();
+        assert_eq!(scan.found.len(), 1, "{:?}", names(&root));
+        assert_eq!(scan.found[0].map.title(), "Newer", "the latest time wins, then the latest write");
+        let left: Vec<String> = names(&root).into_iter().filter(|n| n.ends_with(".tmp")).collect();
+        assert!(left.is_empty(), "the older complete temporary file goes, the newer copy holds more: {left:?}");
+        drop(fresh);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_temporary_file_older_than_the_copy_goes_and_the_copy_is_offered() {
+        let root = scratch("temp-older");
+        let crashed = Store::open(root.clone()).expect("open");
+        crashed.write(&map("Older"), None, 1).expect("write");
+        let temp = as_temp(&crashed, 0);
+        crashed.write(&map("Newer"), None, 5).expect("write");
+        drop(crashed);
+        let mut fresh = Store::open(root.clone()).expect("open");
+        let scan = fresh.scan();
+        assert_eq!(scan.found.len(), 1);
+        assert_eq!(scan.found[0].map.title(), "Newer");
+        assert!(!temp.exists(), "{:?}", names(&root));
+        drop(fresh);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_readable_temporary_file_beside_an_unreadable_copy_is_offered() {
+        let root = scratch("temp-beside-unreadable");
+        let crashed = Store::open(root.clone()).expect("open");
+        crashed.write(&map("Readable"), None, 3).expect("write");
+        let temp = as_temp(&crashed, 0);
+        fs::write(crashed.own_copy(), b"{ not json").expect("write");
+        let copy = crashed.own_copy();
+        drop(crashed);
+        let mut fresh = Store::open(root.clone()).expect("open");
+        let scan = fresh.scan();
+        assert_eq!(scan.found.len(), 1, "{:?}", names(&root));
+        assert_eq!(scan.found[0].map.title(), "Readable");
+        let mut aside = copy.into_os_string();
+        aside.push(".unreadable");
+        let aside = PathBuf::from(aside);
+        assert_eq!(scan.unreadable, vec![aside.clone()], "the unreadable copy is still set aside and reported");
+        assert_eq!(fs::read(&aside).expect("kept"), b"{ not json");
+        assert!(!temp.exists());
+        drop(fresh);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_lock_is_in_place_and_held_as_soon_as_a_session_opens() {
+        let root = scratch("lock-new");
+        let store = Store::open(root.clone()).expect("open");
+        assert_eq!(names(&root), vec![format!("{}.lock", store.id)], "no half-made lock is left");
+        let other = Store::open(root.clone()).expect("open");
+        assert!(other.take_lock(&store.id).is_none(), "the renamed lock file is still locked");
+        drop((store, other));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_half_made_lock_is_tidied_only_when_it_is_old_and_free() {
+        let root = scratch("lock-new-left");
+        fs::create_dir_all(&root).expect("dir");
+        let fresh = root.join("12-ab-0.lock.new");
+        fs::write(&fresh, b"").expect("write");
+        let old = root.join("13-cd-0.lock.new");
+        let file = File::create(&old).expect("create");
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(600)).expect("age");
+        drop(file);
+        let lookalike = root.join("notes.lock.new");
+        fs::write(&lookalike, b"").expect("write");
+        let mut store = Store::open(root.clone()).expect("open");
+        store.scan();
+        assert!(fresh.exists(), "a session may be opening right now: {:?}", names(&root));
+        assert!(!old.exists(), "{:?}", names(&root));
+        assert!(lookalike.exists());
         drop(store);
         let _ = fs::remove_dir_all(&root);
     }
