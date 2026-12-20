@@ -8,7 +8,8 @@
 //! reused, and a live process with the old id would hide a copy forever.
 //!
 //! A copy is written to a temporary file with a unique name, synced to disk and renamed over the
-//! previous copy, so a crash during the write leaves the previous copy whole. A copy that cannot be
+//! previous copy, so a crash during the write leaves the previous copy whole; the temporary file it
+//! leaves (`<id>.<n>.tmp`) is removed by the next scan once its session is gone. A copy that cannot be
 //! read is renamed aside (`<id>.recovery.unreadable`) and reported once, never deleted: it may still
 //! hold the user's work.
 
@@ -26,6 +27,8 @@ use serde::{Deserialize, Serialize};
 const COPY_EXT: &str = "recovery";
 /// The extension of a session's lock file.
 const LOCK_EXT: &str = "lock";
+/// The extension of the temporary file a copy is written to: `<id>.<n>.tmp`.
+const TEMP_EXT: &str = "tmp";
 /// What an unreadable copy is renamed to: `<id>.recovery` + this.
 const UNREADABLE: &str = ".unreadable";
 /// The version of the copy's JSON. A copy of another version is not guessed at: it is set aside.
@@ -127,7 +130,8 @@ impl Store {
     }
 
     /// The copies of the sessions that are gone. Copies of running windows are skipped; unreadable
-    /// copies are set aside and listed; lock files left without a copy are removed.
+    /// copies are set aside and listed; lock files left without a copy, and temporary files of
+    /// sessions that are gone, are removed.
     pub fn scan(&mut self) -> Scan {
         let mut scan = Scan::default();
         let entries = match fs::read_dir(&self.root) {
@@ -139,6 +143,7 @@ impl Store {
         };
         let mut copies = Vec::new();
         let mut locks = Vec::new();
+        let mut temps = Vec::new();
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
@@ -146,6 +151,8 @@ impl Store {
                 copies.push(id.to_string());
             } else if let Some(id) = name.strip_suffix(&format!(".{LOCK_EXT}")).filter(|id| id_ok(id)) {
                 locks.push(id.to_string());
+            } else if let Some(id) = temp_owner(name) {
+                temps.push((id.to_string(), entry.path()));
             }
         }
         for id in copies {
@@ -178,6 +185,27 @@ impl Store {
                         }
                     }
                 }
+            }
+        }
+        // A crash between writing the temporary file and renaming it over the copy leaves the
+        // temporary file behind; the copy before it is whole, so the temporary one only takes room.
+        // It is removed once its session is known to be gone: its lock is one this window holds (a
+        // copy it found) or one it can take. A running window's write in progress is never touched.
+        for (id, path) in temps {
+            if id == self.id || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            if self.held.contains_key(&id) {
+                remove_quietly(&path);
+                continue;
+            }
+            let Some(lock) = self.take_lock(&id) else { continue };
+            remove_quietly(&path);
+            drop(lock);
+            // Taking the lock creates its file when the session had none left; a session without a
+            // copy keeps no lock file (the same tidying as below).
+            if !self.copy_path(&id).exists() {
+                remove_quietly(&self.lock_path(&id));
             }
         }
         // A session that ended with nothing unsaved (or crashed before its first copy) leaves its
@@ -229,7 +257,7 @@ impl Store {
         let copy = CopyOut { version: FORMAT, pid: std::process::id(), path, disk, taken_at, map };
         let bytes = serde_json::to_vec(&copy).map_err(io::Error::other)?;
         static N: AtomicU64 = AtomicU64::new(0);
-        let temp = self.root.join(format!("{}.{}.tmp", self.id, N.fetch_add(1, Ordering::Relaxed)));
+        let temp = self.root.join(format!("{}.{}.{TEMP_EXT}", self.id, N.fetch_add(1, Ordering::Relaxed)));
         let written = (|| {
             let mut file = private_file(&temp, true)?;
             file.write_all(&bytes)?;
@@ -288,6 +316,14 @@ fn new_id() -> String {
 /// Only names this module writes are touched.
 fn id_ok(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The session of a temporary copy, named `<id>.<n>.tmp` exactly as [`Store::write_copy`] names it;
+/// `None` for any other name.
+fn temp_owner(name: &str) -> Option<&str> {
+    let (id, n) = name.strip_suffix(&format!(".{TEMP_EXT}"))?.rsplit_once('.')?;
+    let counter = !n.is_empty() && n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit());
+    (counter && id_ok(id)).then_some(id)
 }
 
 fn read_copy(path: &Path) -> Result<CopyIn, String> {
@@ -536,6 +572,65 @@ mod tests {
         assert!(other.own_copy().exists());
         store.clear().expect("clearing twice is fine");
         drop((store, other));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_temporary_file_left_by_a_crash_mid_write_is_removed() {
+        let root = scratch("orphan-temp");
+        let crashed = Store::open(root.clone()).expect("open");
+        crashed.write(&map("Before"), None, 1).expect("write");
+        let id = crashed.id.clone();
+        // What a crash between the write of the temporary file and its rename leaves.
+        fs::write(root.join(format!("{id}.3.tmp")), b"{ half a copy").expect("temp");
+        drop(crashed);
+        // A session whose lock file is gone too (its copy was settled, the temporary file was not).
+        fs::write(root.join("77-ab.0.tmp"), b"{").expect("temp");
+
+        let mut fresh = Store::open(root.clone()).expect("open");
+        let scan = fresh.scan();
+        assert_eq!(scan.found.len(), 1, "the copy itself is still offered");
+        assert!(!root.join(format!("{id}.3.tmp")).exists(), "{:?}", names(&root));
+        assert!(!root.join("77-ab.0.tmp").exists(), "{:?}", names(&root));
+        assert!(!root.join("77-ab.lock").exists(), "no lock file is left for a gone session: {:?}", names(&root));
+        drop(fresh);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_temporary_file_of_a_running_window_is_left_alone() {
+        let root = scratch("live-temp");
+        let live = Store::open(root.clone()).expect("open");
+        let theirs = root.join(format!("{}.5.tmp", live.id));
+        fs::write(&theirs, b"{ being written").expect("temp");
+        let mut other = Store::open(root.clone()).expect("open");
+        let mine = root.join(format!("{}.0.tmp", other.id));
+        fs::write(&mine, b"{ being written").expect("temp");
+        other.scan();
+        assert!(theirs.exists(), "another running window's write in progress: {:?}", names(&root));
+        assert!(mine.exists(), "this window's own write in progress: {:?}", names(&root));
+        drop((live, other));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn files_that_only_look_like_a_temporary_copy_are_left_alone() {
+        let root = scratch("lookalike-temp");
+        fs::create_dir_all(&root).expect("dir");
+        let lookalikes =
+            ["notes.tmp", "123-abc.tmp", "123-abc.x.tmp", "123-abc.1a.tmp", "123 abc.1.tmp", "123-abc.1.tmp.bak", "123-abc..tmp", ".1.tmp"];
+        for name in lookalikes {
+            fs::write(root.join(name), b"not ours").expect("write");
+        }
+        // A folder with the exact shape of the name is not a file this module wrote either.
+        fs::create_dir_all(root.join("55-cd.2.tmp")).expect("dir");
+        let mut store = Store::open(root.clone()).expect("open");
+        store.scan();
+        for name in lookalikes {
+            assert!(root.join(name).exists(), "{name} was removed: {:?}", names(&root));
+        }
+        assert!(root.join("55-cd.2.tmp").is_dir());
+        drop(store);
         let _ = fs::remove_dir_all(&root);
     }
 
