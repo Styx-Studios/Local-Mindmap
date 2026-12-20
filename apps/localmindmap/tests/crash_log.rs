@@ -1,0 +1,81 @@
+//! The panic hook and the logger of the real binary, end to end and without a window.
+//!
+//! A debug build of the app panics on purpose when `LOCALMINDMAP_TEST_PANIC` is set, right after the
+//! panic hook and the log file are in place and before any window (`panic_if_asked` in `main.rs`; a
+//! release build has no such switch, so these tests only exist in debug builds).
+//!
+//! The run must not touch the user's folders. The settings folder follows `APPDATA` (Windows) and
+//! `XDG_CONFIG_HOME` (Linux), the AI connections follow `LOCAL_AI_TEST_DIR`, and the updater's
+//! folders, which on Windows come from the system and not from the environment, follow the program
+//! when a `portable.txt` sits beside it: so the binary runs from a scratch folder of its own.
+#![cfg(debug_assertions)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// A scratch folder, fresh per test, removed when the test ends (passing or not).
+struct Home(PathBuf);
+
+impl Home {
+    fn new(tag: &str) -> Self {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("localmindmap-crashlog-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        Self(dir)
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Runs the app from a portable copy in `home` with every per-user folder inside `home`, asking it
+/// to panic.
+fn run_panicking(home: &Path) -> Output {
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_localmindmap"));
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let exe = bin.join(built.file_name().expect("the binary's name"));
+    // A hard link costs no disk; a copy when the scratch folder is on another volume.
+    if std::fs::hard_link(&built, &exe).is_err() {
+        std::fs::copy(&built, &exe).expect("copy the binary");
+    }
+    std::fs::write(bin.join("portable.txt"), b"").expect("portable");
+    let config = home.join("config");
+    Command::new(&exe)
+        .env("APPDATA", &config)
+        .env("XDG_CONFIG_HOME", &config)
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("HOME", home)
+        .env("LOCAL_AI_TEST_DIR", home.join("ai"))
+        .env("LOCALMINDMAP_RECOVERY_DIR", home.join("recovery"))
+        .env("LOCALMINDMAP_TEST_PANIC", "1")
+        .env_remove("RUST_LOG")
+        .output()
+        .expect("the app starts")
+}
+
+fn logs(home: &Path) -> PathBuf {
+    home.join("config").join("Local Mindmap").join("logs")
+}
+
+#[test]
+fn a_panic_leaves_a_crash_log_in_the_settings_folder() {
+    let home = Home::new("crash");
+    let home = &home.0;
+    let output = run_panicking(home);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "the app panicked: {stderr}");
+    // The previous hook (Rust's own) still runs after the record is written.
+    assert!(stderr.contains("panic requested by LOCALMINDMAP_TEST_PANIC"), "{stderr}");
+    let log = std::fs::read_to_string(logs(home).join("crash.log")).unwrap_or_else(|e| panic!("no crash.log ({e}); stderr: {stderr}"));
+    assert!(log.contains("=== "), "{log}");
+    assert!(log.contains(env!("CARGO_PKG_VERSION")), "{log}");
+    assert!(log.contains("panic at "), "{log}");
+    assert!(log.contains("main.rs"), "the place of the panic: {log}");
+    assert!(log.contains("panic requested by LOCALMINDMAP_TEST_PANIC"), "{log}");
+    assert!(!log.contains("map text"), "text quoted between backticks is left out: {log}");
+}

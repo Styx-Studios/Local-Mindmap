@@ -79,6 +79,18 @@ SCRIPTS AND AI AGENTS:
   localmindmap run --script job.json        headless steps, one JSON result per line
 ";
 
+/// Debug builds only: with `LOCALMINDMAP_TEST_PANIC` set the app panics right after the panic hook and
+/// the log file are in place, before any window, so `tests/crash_log.rs` checks both on the real
+/// binary. A release build has no such switch.
+#[cfg(debug_assertions)]
+#[allow(clippy::panic, reason = "a debug-only switch for the end-to-end test of the panic hook")]
+fn panic_if_asked() {
+    if std::env::var_os("LOCALMINDMAP_TEST_PANIC").is_some() {
+        log::warn!("LOCALMINDMAP_TEST_PANIC is set: panicking on purpose");
+        panic!("panic requested by LOCALMINDMAP_TEST_PANIC (the hook leaves out `map text` quoted like this)");
+    }
+}
+
 fn main() -> eframe::Result {
     let mut initial: Option<std::path::PathBuf> = None;
     let mut unknown: Vec<String> = Vec::new();
@@ -120,6 +132,8 @@ fn main() -> eframe::Result {
     // migration, so that folder is never created under the new name before the old one moves). The
     // unsaved map itself is kept by the recovery copy (`recovery.rs`).
     crash::install(crash::log_dir());
+    #[cfg(debug_assertions)]
+    panic_if_asked();
 
     // Windows: the update helper is a copy of this program started with `--finish-update`. Nothing
     // else runs in that mode, and nothing at all happens off Windows.
