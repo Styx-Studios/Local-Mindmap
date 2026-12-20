@@ -20,6 +20,17 @@ fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_localmindmap"))
 }
 
+/// The agent commands keep standard output for their protocol: the logger writes to standard error
+/// only, whatever `RUST_LOG` asks for.
+#[test]
+fn the_logger_leaves_standard_output_to_the_commands() {
+    let output = binary().args(["commands", "--search", "file.new"]).env("RUST_LOG", "trace").output().expect("the app starts");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let catalogue: Value = serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("stdout is the catalogue only ({e}): {stdout}"));
+    assert!(catalogue.to_string().contains("file.new"), "{stdout}");
+}
+
 /// The MCP server on stdio: one JSON-RPC line in, one reply line out.
 #[test]
 fn the_stdio_server_lists_the_tools_and_builds_a_map() {

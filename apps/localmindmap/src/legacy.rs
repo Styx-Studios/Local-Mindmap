@@ -7,8 +7,8 @@
 //! * [`migrate_all`] moves each old-named folder (preferences, the AI connections, the updater's
 //!   data and cache, the portable data folder) to its new name, once. It never overwrites: when the
 //!   new folder exists the old one is left alone, and when the move has to be a copy (another
-//!   volume, a file still open) the old folder stays as it was. A failure is logged and printed
-//!   ([`report`]), because the app keeps no log file and a silent `warn` would reach nobody. The
+//!   volume, a file still open) the old folder stays as it was. A failure is logged as a warning
+//!   ([`report`]), which goes to standard error and to the log file ([`crate::logging`]). The
 //!   API keys in the OS keychain are copied to the new service name **once**, marked with a file,
 //!   and the old entries are kept.
 //! * [`env_var_os`] reads `LOCALMINDMAP_<NAME>` and falls back to the old `LOCALMIND_<NAME>`.
@@ -58,12 +58,11 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// A failure the user may have to act on: logged (for a build that installs a logger) and printed,
-/// the way `main.rs` reports its own errors. Without the print, a folder that could not be moved
-/// would leave the user with the defaults and no word about it.
+/// A failure the user may have to act on: a warning, which the logger writes to standard error and,
+/// once the logs folder is known, to the log file (the migration runs before it is opened, and the
+/// logger keeps the record until then).
 fn report(message: std::fmt::Arguments<'_>) {
     log::warn!("{message}");
-    eprintln!("{}: {message}", APP.id);
 }
 
 /// The variables [`env_var_os`] looks at for `name`, the current one first.

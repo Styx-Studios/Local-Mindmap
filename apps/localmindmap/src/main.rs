@@ -98,6 +98,15 @@ fn main() -> eframe::Result {
     // Agent-native: `mcp`, `run` e `commands` saem antes da janela; o `--control PORT` e as
     // raízes de automação saem dos args antes do parser da janela (que lê o resto como sempre).
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The logger first, so nothing logged at start is lost (see the log file below).
+    let logger = logging::install();
+    if automation::cli::is_command(&args) {
+        // The agent commands speak their protocol on standard output: their records go to standard
+        // error only, and they keep no log file.
+        if let Some(logger) = logger {
+            logger.stderr_only();
+        }
+    }
     if let Some(code) = automation::cli::run(&args) {
         std::process::exit(code);
     }
@@ -128,9 +137,8 @@ fn main() -> eframe::Result {
     // already exists at the new name leaves the old updater folder with nowhere to move — it would
     // never be migrated.
     //
-    // The logger comes first so the migration's own warnings are kept; they reach the log file once it
-    // is attached below.
-    let logger = logging::install();
+    // The migration's own warnings are kept by the logger and reach the log file once it is attached
+    // below.
     legacy::migrate_all();
 
     // From here on a panic leaves a record in `<config>/Local Mindmap/logs/crash.log`, and `log::`

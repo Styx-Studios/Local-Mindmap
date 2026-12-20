@@ -40,6 +40,11 @@ with `localmindmap --control PORT` and point an MCP client at `localmindmap mcp 
 live mode.
 ";
 
+/// Whether `args` start one of the commands [`run`] answers (`mcp`, `run`, `commands`).
+pub fn is_command(args: &[String]) -> bool {
+    matches!(args.first().map(String::as_str), Some("mcp" | "run" | "commands"))
+}
+
 /// Run the agent-native command line when `args` ask for it; `None` means the window.
 pub fn run(args: &[String]) -> Option<i32> {
     let outcome = match args.first().map(String::as_str) {
