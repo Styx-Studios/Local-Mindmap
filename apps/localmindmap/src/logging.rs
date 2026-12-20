@@ -156,7 +156,8 @@ pub fn abbreviate_home(text: &str) -> String {
 }
 
 /// `text` with `dir` written as `mark`. On Windows (`windows`) a path matches without regard to ASCII
-/// case and with either slash; elsewhere it matches exactly. A match must end the name: the folder
+/// case and with either slash; elsewhere it matches exactly. A match must start and end a name
+/// (`/srv/home/joana` is not the home `/home/joana`, nor `https://x.com/data` the folder `/data`): the folder
 /// `C:\Users\Jo` is not found inside `C:\Users\Joana`.
 fn abbreviate(text: &str, dir: &str, mark: &str, windows: bool) -> String {
     let dir = dir.trim_end_matches(|c| c == '/' || (windows && c == '\\'));
@@ -170,17 +171,23 @@ fn abbreviate(text: &str, dir: &str, mark: &str, windows: bool) -> String {
             && part.bytes().zip(dir.bytes()).all(|(a, b)| a == b || (windows && (a.eq_ignore_ascii_case(&b) || (sep(a) && sep(b)))))
     };
     let mut out = String::with_capacity(text.len());
+    // A match starts and ends a name: what touches it on either side is not part of a file name.
+    let edge = |c: Option<char>| c.is_none_or(|c| !(c.is_alphanumeric() || "-_.".contains(c)));
     let mut rest = text;
+    let mut prev = None;
     while let Some(c) = rest.chars().next() {
         if let Some(part) = rest.get(..dir.len())
             && same(part)
-            && rest.get(dir.len()..).and_then(|after| after.chars().next()).is_none_or(|next| !(next.is_alphanumeric() || "-_.".contains(next)))
+            && edge(prev)
+            && edge(rest.get(dir.len()..).and_then(|after| after.chars().next()))
         {
             out.push_str(mark);
+            prev = part.chars().next_back();
             rest = rest.get(dir.len()..).unwrap_or_default();
             continue;
         }
         out.push(c);
+        prev = Some(c);
         rest = rest.get(c.len_utf8()..).unwrap_or_default();
     }
     out
@@ -491,6 +498,12 @@ mod tests {
             "another account's folder is not this one"
         );
         assert_eq!(win(r"(C:\Users\Joana): ação"), "(~): ação");
+        assert_eq!(win(r"\\?\C:\Users\Joana\maps"), r"\\?\~\maps", "a verbatim path");
+        assert_eq!(win(r"D:\backupC:\Users\Joana"), r"D:\backupC:\Users\Joana");
+        let unix = |t: &str| abbreviate(t, "/home/joana", "~", false);
+        assert_eq!(unix("file:///home/joana/x"), "file://~/x");
+        assert_eq!(unix("/srv/home/joana/x \"/home/joana\""), "/srv/home/joana/x \"~\"", "a folder that only ends the same");
+        assert_eq!(abbreviate("https://x.com/data/y and /data/y", "/data", "$XDG_DATA_HOME", false), "https://x.com/data/y and $XDG_DATA_HOME/y");
         assert_eq!(abbreviate("/home/joana/.config and /home/Joana/x", "/home/joana/", "~", false), "~/.config and /home/Joana/x", "exact on Unix");
         assert_eq!(abbreviate("/x and C:\\y", "/", "~", false), "/x and C:\\y", "a home of / is no home");
         assert_eq!(abbreviate("anything", "", "~", true), "anything");
