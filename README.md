@@ -80,7 +80,8 @@ the map is open: a change made by another program shows up only when you save, a
   closes unexpectedly, the next start offers the map back (Recover opens it unsaved, with its original file, so
   `Ctrl+S` saves where it was; Discard deletes the copy; `Esc` asks again at the next start). Saving, "Don't
   save" and a normal close remove the copy. The copies of another window that is still running are left alone.
-  A copy that cannot be read is reported and kept beside the others as `*.recovery.unreadable`, never deleted.
+  A copy that cannot be read is reported and kept beside the others as `*.recovery.unreadable` (with a number
+  after it when an earlier one holds that name), never deleted or replaced.
 - A crash leaves a record (time, version, the error and a backtrace) in `crash.log`, in the `logs` folder next to
   `recovery`. `localmindmap.log`, in the same folder, keeps the warnings and errors (a recovery copy that could
   not be written, preferences that could not be read) and the app's and the updater's informational lines. No

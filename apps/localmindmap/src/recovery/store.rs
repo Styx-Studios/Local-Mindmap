@@ -15,9 +15,11 @@
 //! after the sync and before the rename leaves the newest copy in the temporary file: once its session
 //! is gone, the scan reads it and, when it is newer than the copy (or there is no readable copy),
 //! renames it over the copy and offers it. Only a temporary file that is not whole JSON (cut by the
-//! crash) or that is older than a readable copy is deleted. A copy that cannot be read is renamed
-//! aside (`<id>.recovery.unreadable`) and reported once, never deleted: it may still hold the user's
-//! work.
+//! crash) or that is older than a readable copy is deleted. The writes of a session are ordered by its
+//! counter (`<n>`, which the copy keeps as `seq`), not by the clock; a copy from 1.6.11, without the
+//! counter, is weighed by its time. A copy that cannot be read is renamed
+//! aside (`<id>.recovery.unreadable`, or `.unreadable.<k>` when that name is taken: never over an
+//! earlier one) and reported once, never deleted: it may still hold the user's work.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -39,8 +41,10 @@ const TEMP_EXT: &str = "tmp";
 const LOCK_NEW: &str = ".new";
 /// A `<id>.lock.new` older than this, and not locked, was left by a window that died while it opened.
 const LOCK_NEW_STALE: std::time::Duration = std::time::Duration::from_secs(60);
-/// What an unreadable copy is renamed to: `<id>.recovery` + this.
+/// What an unreadable copy is renamed to: `<id>.recovery` + this (+ `.<k>` when the name is taken).
 const UNREADABLE: &str = ".unreadable";
+/// How many unreadable copies of one session are kept aside before the next one stays put.
+const MAX_ASIDE: u32 = 100;
 /// The version of the copy's JSON. A copy of another version is not guessed at: it is set aside.
 const FORMAT: u32 = 1;
 /// The largest copy that is read; a map past this is not one a person typed.
@@ -58,6 +62,10 @@ struct CopyOut<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     disk: Option<DiskStamp>,
     taken_at: u64,
+    /// The session's write counter, the `<n>` of the temporary file this copy was written to: what
+    /// orders the writes of a session (the clock can go back). An addition to format 1: a reader that
+    /// does not know it ignores it (1.6.11 has no `deny_unknown_fields`).
+    seq: u64,
     map: &'a MindMap,
 }
 
@@ -78,6 +86,9 @@ struct CopyIn {
     #[serde(default)]
     disk: Option<DiskStamp>,
     taken_at: u64,
+    /// Absent in a copy written by 1.6.11 or earlier.
+    #[serde(default)]
+    seq: Option<u64>,
     map: MindMap,
 }
 
@@ -255,8 +266,9 @@ impl Store {
     }
 
     /// Settles the temporary files of the gone session `id` (its lock is held): the newest whole one
-    /// (latest `taken_at`, then latest `<n>`) takes the copy's place when there is no readable copy
-    /// or it is not older than the copy; the whole ones older than the copy that stays are deleted;
+    /// (the latest `<n>`) takes the copy's place when there is no readable copy or it was written after
+    /// the copy (its `<n>` past the copy's `seq`; by `taken_at` for a copy without one); the whole ones
+    /// older than the copy that stays are deleted;
     /// the ones cut by a crash are deleted. Returns whether a temporary file became the copy.
     fn settle_temps(&self, id: &str, files: Vec<(u64, PathBuf)>, scan: &mut Scan) -> bool {
         let mut whole = Vec::new();
@@ -265,18 +277,23 @@ impl Store {
                 continue;
             }
             match read_copy(&path) {
-                Ok(copy) => whole.push((copy.taken_at, n, path)),
+                Ok(copy) => whole.push((n, copy.taken_at, path)),
                 // Cut short by the crash: the copy before it is whole, nothing of the user's is lost.
                 Err(Unread::Cut(_)) => remove_quietly(&path),
                 // Whole but not one this version reads (another version, too large): not guessed at.
                 Err(e) => log::warn!("recovery: {} could not be read ({e}); it is left where it is", path.display()),
             }
         }
-        whole.sort_by_key(|(taken_at, n, _)| (*taken_at, *n));
-        let Some((newest, _, newest_path)) = whole.pop() else { return false };
+        // The session's counter orders its writes; the clock may have gone back between two of them.
+        whole.sort_by_key(|(n, _, _)| *n);
+        let Some((newest, newest_at, newest_path)) = whole.pop() else { return false };
         let copy_path = self.copy_path(id);
         let promote = match read_copy(&copy_path) {
-            Ok(copy) => copy.taken_at <= newest,
+            Ok(copy) => match copy.seq {
+                Some(seq) => newest > seq,
+                // A copy from 1.6.11 or earlier has no counter: the clock is all there is.
+                None => copy.taken_at <= newest_at,
+            },
             Err(Unread::Missing) => true,
             Err(e) => {
                 // The unreadable copy keeps what it always had: set aside and reported, never deleted.
@@ -292,7 +309,7 @@ impl Store {
             }
             sync_dir(&self.root);
         } else {
-            whole.push((newest, 0, newest_path));
+            whole.push((newest, newest_at, newest_path));
         }
         // What is left is older than the copy now in place.
         for (_, _, path) in whole {
@@ -304,16 +321,26 @@ impl Store {
     /// Renames the unreadable copy at `path` to `<path>.unreadable`; `None` when it stays put.
     fn set_aside(&self, path: &Path, why: &Unread) -> Option<PathBuf> {
         log::warn!("recovery: {} could not be read ({why}); it is kept aside", path.display());
-        let mut aside = path.to_path_buf().into_os_string();
-        aside.push(UNREADABLE);
-        let aside = PathBuf::from(aside);
-        match fs::rename(path, &aside) {
-            Ok(()) => Some(aside),
-            Err(e) => {
-                log::warn!("recovery: {} could not be renamed aside: {e}", path.display());
-                None
+        // `<copy>.unreadable`, or `<copy>.unreadable.<k>` when an earlier one holds that name: a copy
+        // set aside before is never replaced.
+        for k in 0..MAX_ASIDE {
+            let mut aside = path.to_path_buf().into_os_string();
+            aside.push(UNREADABLE);
+            if k > 0 {
+                aside.push(format!(".{k}"));
+            }
+            let aside = PathBuf::from(aside);
+            match move_no_replace(path, &aside) {
+                Ok(()) => return Some(aside),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => {
+                    log::warn!("recovery: {} could not be renamed aside: {e}", path.display());
+                    return None;
+                }
             }
         }
+        log::warn!("recovery: {} could not be renamed aside: {MAX_ASIDE} copies are set aside already", path.display());
+        None
     }
 
     /// The lock of session `id`, when its window is gone; `None` while it runs (or the lock cannot
@@ -347,10 +374,11 @@ impl Store {
     /// synced, renamed over the last copy.
     pub fn write_copy(&self, map: &MindMap, path: Option<&Path>, disk: Option<Stamp>, taken_at: u64) -> io::Result<()> {
         let disk = disk.map(|d| DiskStamp { len: d.len, hash: d.hash });
-        let copy = CopyOut { version: FORMAT, pid: std::process::id(), path, disk, taken_at, map };
-        let bytes = serde_json::to_vec(&copy).map_err(io::Error::other)?;
         static N: AtomicU64 = AtomicU64::new(0);
-        let temp = self.root.join(format!("{}.{}.{TEMP_EXT}", self.id, N.fetch_add(1, Ordering::Relaxed)));
+        let seq = N.fetch_add(1, Ordering::Relaxed);
+        let copy = CopyOut { version: FORMAT, pid: std::process::id(), path, disk, taken_at, seq, map };
+        let bytes = serde_json::to_vec(&copy).map_err(io::Error::other)?;
+        let temp = self.root.join(format!("{}.{seq}.{TEMP_EXT}", self.id));
         let written = (|| {
             let mut file = private_file(&temp, true)?;
             file.write_all(&bytes)?;
@@ -476,6 +504,17 @@ fn read_copy(path: &Path) -> Result<CopyIn, Unread> {
         return Err(Unread::Other("the map has no root".into()));
     }
     Ok(copy)
+}
+
+/// Moves `from` to `to`, failing with `AlreadyExists` when `to` exists (a rename replaces it). A hard
+/// link refuses an existing name atomically; where the file system has none, the check comes first.
+fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::hard_link(from, to) {
+        Ok(()) => fs::remove_file(from),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) if fs::symlink_metadata(to).is_ok() => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(_) => fs::rename(from, to),
+    }
 }
 
 fn remove_if_there(path: &Path) -> io::Result<()> {
@@ -783,7 +822,11 @@ mod tests {
 
     /// Turns the copy `store` just wrote into the temporary file `<id>.<n>.tmp`: what a crash after
     /// the temporary file was synced and before its rename leaves.
-    fn as_temp(store: &Store, n: u32) -> PathBuf {
+    /// The name is the one the write gave it: the counter the copy records (`seq`).
+    fn as_temp(store: &Store) -> PathBuf {
+        static FALLBACK: AtomicU64 = AtomicU64::new(0);
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(store.own_copy()).expect("read")).expect("json");
+        let n = json["seq"].as_u64().unwrap_or_else(|| FALLBACK.fetch_add(1, Ordering::Relaxed));
         let temp = store.root.join(format!("{}.{n}.tmp", store.id));
         fs::rename(store.own_copy(), &temp).expect("rename");
         temp
@@ -794,7 +837,7 @@ mod tests {
         let root = scratch("temp-only");
         let crashed = Store::open(root.clone()).expect("open");
         crashed.write(&map("Only here"), None, 7).expect("write");
-        let temp = as_temp(&crashed, 0);
+        let temp = as_temp(&crashed);
         drop(crashed);
         let mut fresh = Store::open(root.clone()).expect("open");
         let scan = fresh.scan();
@@ -810,19 +853,103 @@ mod tests {
     fn a_temporary_file_newer_than_the_copy_is_the_one_offered() {
         let root = scratch("temp-newer");
         let crashed = Store::open(root.clone()).expect("open");
-        crashed.write(&map("Newer"), None, 20).expect("write");
-        as_temp(&crashed, 1);
-        crashed.write(&map("Same second, earlier write"), None, 20).expect("write");
-        as_temp(&crashed, 0);
-        crashed.write(&map("Older"), None, 10).expect("write");
+        crashed.write(&map("Copy"), None, 10).expect("write");
+        let copy = fs::read(crashed.own_copy()).expect("read");
+        crashed.write(&map("Middle"), None, 20).expect("write");
+        as_temp(&crashed);
+        crashed.write(&map("Newest"), None, 20).expect("write");
+        as_temp(&crashed);
+        fs::write(crashed.own_copy(), copy).expect("the copy before both");
         drop(crashed);
         let mut fresh = Store::open(root.clone()).expect("open");
         let scan = fresh.scan();
         assert_eq!(scan.found.len(), 1, "{:?}", names(&root));
-        assert_eq!(scan.found[0].map.title(), "Newer", "the latest time wins, then the latest write");
+        assert_eq!(scan.found[0].map.title(), "Newest", "the last write wins");
         let left: Vec<String> = names(&root).into_iter().filter(|n| n.ends_with(".tmp")).collect();
-        assert!(left.is_empty(), "the older complete temporary file goes, the newer copy holds more: {left:?}");
+        assert!(left.is_empty(), "the older complete temporary file goes: {left:?}");
         drop(fresh);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_last_write_wins_when_the_clock_went_back() {
+        let root = scratch("temp-clock-back");
+        let crashed = Store::open(root.clone()).expect("open");
+        crashed.write(&map("Before"), None, 50).expect("write");
+        let copy = fs::read(crashed.own_copy()).expect("read");
+        // The clock was set back between the two writes; the second one crashed before its rename.
+        crashed.write(&map("Last"), None, 40).expect("write");
+        let temp = as_temp(&crashed);
+        fs::write(crashed.own_copy(), copy).expect("the copy before it");
+        drop(crashed);
+        let mut fresh = Store::open(root.clone()).expect("open");
+        let scan = fresh.scan();
+        assert_eq!(scan.found.len(), 1, "{:?}", names(&root));
+        assert_eq!(scan.found[0].map.title(), "Last");
+        assert!(!temp.exists());
+        drop(fresh);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_old_leftover_of_the_same_second_does_not_replace_the_copy() {
+        let root = scratch("temp-same-second");
+        let crashed = Store::open(root.clone()).expect("open");
+        crashed.write(&map("Old"), None, 7).expect("write");
+        // A temporary file whose rename and removal both failed, and a later write in the same second.
+        let temp = as_temp(&crashed);
+        crashed.write(&map("New"), None, 7).expect("write");
+        drop(crashed);
+        let mut fresh = Store::open(root.clone()).expect("open");
+        let scan = fresh.scan();
+        assert_eq!(scan.found.len(), 1, "{:?}", names(&root));
+        assert_eq!(scan.found[0].map.title(), "New");
+        assert!(!temp.exists(), "{:?}", names(&root));
+        drop(fresh);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_copy_written_without_a_counter_is_still_weighed_by_its_time() {
+        let root = scratch("temp-no-seq");
+        let crashed = Store::open(root.clone()).expect("open");
+        crashed.write(&map("Temp"), None, 9).expect("write");
+        let temp = as_temp(&crashed);
+        // A copy as 1.6.11 wrote it: no `seq`.
+        let old = serde_json::json!({"version": 1, "pid": 1, "path": null, "takenAt": 8, "map": map("Copy of 1.6.11")});
+        fs::write(crashed.own_copy(), old.to_string()).expect("write");
+        drop(crashed);
+        let mut fresh = Store::open(root.clone()).expect("open");
+        let scan = fresh.scan();
+        assert_eq!(scan.found.len(), 1, "{:?}", names(&root));
+        assert_eq!(scan.found[0].map.title(), "Temp", "later by the clock");
+        assert!(!temp.exists());
+        drop(fresh);
+        // And the other way: a newer copy without a counter keeps its place.
+        let crashed = Store::open(root.clone()).expect("open");
+        crashed.write(&map("Older temp"), None, 3).expect("write");
+        let temp = as_temp(&crashed);
+        let old = serde_json::json!({"version": 1, "pid": 1, "path": null, "takenAt": 8, "map": map("Newer copy")});
+        fs::write(crashed.own_copy(), old.to_string()).expect("write");
+        drop(crashed);
+        let mut fresh = Store::open(root.clone()).expect("open");
+        let titles: Vec<String> = fresh.scan().found.iter().map(|f| f.map.title().to_string()).collect();
+        assert!(titles.contains(&"Newer copy".to_string()), "{titles:?}");
+        assert!(!temp.exists());
+        drop(fresh);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_copy_set_aside_never_replaces_one_set_aside_before() {
+        let root = scratch("unreadable-twice");
+        fs::create_dir_all(&root).expect("dir");
+        fs::write(root.join("123-abc.recovery.unreadable"), b"first").expect("write");
+        fs::write(root.join("123-abc.recovery"), b"{ second").expect("write");
+        let scan = Store::open(root.clone()).expect("open").scan();
+        assert_eq!(fs::read(root.join("123-abc.recovery.unreadable")).expect("kept"), b"first");
+        assert_eq!(scan.unreadable, vec![root.join("123-abc.recovery.unreadable.1")]);
+        assert_eq!(fs::read(root.join("123-abc.recovery.unreadable.1")).expect("kept"), b"{ second");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -831,7 +958,7 @@ mod tests {
         let root = scratch("temp-older");
         let crashed = Store::open(root.clone()).expect("open");
         crashed.write(&map("Older"), None, 1).expect("write");
-        let temp = as_temp(&crashed, 0);
+        let temp = as_temp(&crashed);
         crashed.write(&map("Newer"), None, 5).expect("write");
         drop(crashed);
         let mut fresh = Store::open(root.clone()).expect("open");
@@ -848,7 +975,7 @@ mod tests {
         let root = scratch("temp-beside-unreadable");
         let crashed = Store::open(root.clone()).expect("open");
         crashed.write(&map("Readable"), None, 3).expect("write");
-        let temp = as_temp(&crashed, 0);
+        let temp = as_temp(&crashed);
         fs::write(crashed.own_copy(), b"{ not json").expect("write");
         let copy = crashed.own_copy();
         drop(crashed);
