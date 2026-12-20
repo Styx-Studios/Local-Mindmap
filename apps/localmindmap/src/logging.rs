@@ -11,8 +11,9 @@
 //! at most [`MAX_BYTES`] (a runaway warning cannot fill the disk). A log that cannot be moved aside (open
 //! in another program) is appended to all the same.
 //!
-//! The file is meant to be attached to a bug report, so the user's home folder is written as `~`
-//! ([`abbreviate_home`]): folder paths in the messages do not carry the account name. No message of
+//! The file is meant to be attached to a bug report, so the user's home folder is written as `~`, and
+//! the settings and data folders outside it by their variable ([`abbreviate_home`]); a path outside
+//! all of them is written whole. No message of
 //! the app quotes the text of a map. On Unix the folder and the file are readable by their owner only.
 //!
 //! Levels: `info` for the app's own crates and the updater, `warn` for everything else (wgpu and naga
@@ -104,11 +105,19 @@ pub fn format_line(now_secs: u64, level: log::Level, target: &str, message: &str
 pub fn open_log(dir: &Path, name: &str, previous: &str) -> std::io::Result<(PathBuf, File)> {
     crate::recovery::private_dir(dir)?;
     let path = dir.join(name);
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES)
+    if let Ok(meta) = std::fs::metadata(&path)
+        && meta.len() > MAX_BYTES
         && let Err(e) = std::fs::rename(&path, dir.join(previous))
     {
+        // Past twice the limit a file that never moves aside would grow without end: it starts over.
+        // For `crash.log` that loses the older records, which is the lesser harm than a full disk.
+        let over = meta.len() > 2 * MAX_BYTES;
+        let what = if over { "starting it over" } else { "appending to it" };
         // Standard error only: the log is what is being opened (and the panic hook calls this too).
-        let _ = writeln!(std::io::stderr(), "{}: {name} could not be moved aside ({e}); appending to it", crate::suite_entry::APP.id);
+        let _ = writeln!(std::io::stderr(), "{}: {name} could not be moved aside ({e}); {what}", crate::suite_entry::APP.id);
+        if over && let Err(e) = OpenOptions::new().write(true).truncate(true).open(&path) {
+            let _ = writeln!(std::io::stderr(), "{}: {name} could not be started over ({e}); appending to it", crate::suite_entry::APP.id);
+        }
     }
     let mut options = OpenOptions::new();
     options.create(true).append(true);
@@ -121,40 +130,54 @@ pub fn open_log(dir: &Path, name: &str, previous: &str) -> std::io::Result<(Path
     Ok((path, file))
 }
 
-/// `text` with every mention of the user's home folder written as `~`, for what goes into the log
-/// files. The home folder of this run comes from the system; nothing to do without one.
+/// `text` with the user's folders abbreviated, for what goes into the log files: the home folder is
+/// written as `~`, and the settings and data folders the app uses, when they live outside it (a
+/// redirected profile, a network share), by the name of their variable (`%APPDATA%`, `%LOCALAPPDATA%`;
+/// `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_CACHE_HOME` elsewhere). Other paths outside them are
+/// written whole. The folders of this run come from the system; nothing to do without them.
 pub fn abbreviate_home(text: &str) -> String {
-    static HOME: OnceLock<Option<String>> = OnceLock::new();
-    let home = HOME.get_or_init(|| std::env::home_dir().and_then(|h| h.to_str().map(str::to_owned)));
-    match home {
-        Some(home) => abbreviate(text, home, cfg!(windows)),
-        None => text.to_owned(),
-    }
+    static FOLDERS: OnceLock<Vec<(String, &'static str)>> = OnceLock::new();
+    let folders = FOLDERS.get_or_init(|| {
+        let vars: &[&'static str] =
+            if cfg!(windows) { &["APPDATA", "LOCALAPPDATA"] } else { &["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] };
+        let marks: &[&'static str] =
+            if cfg!(windows) { &["%APPDATA%", "%LOCALAPPDATA%"] } else { &["$XDG_CONFIG_HOME", "$XDG_DATA_HOME", "$XDG_CACHE_HOME"] };
+        // The home folder first: a folder inside it is then written from `~`.
+        let mut folders: Vec<(String, &'static str)> =
+            std::env::home_dir().and_then(|h| h.to_str().map(str::to_owned)).map(|h| (h, "~")).into_iter().collect();
+        for (var, mark) in vars.iter().zip(marks) {
+            if let Some(dir) = std::env::var_os(var).map(PathBuf::from).filter(|d| d.is_absolute()).and_then(|d| d.to_str().map(str::to_owned)) {
+                folders.push((dir, mark));
+            }
+        }
+        folders
+    });
+    folders.iter().fold(text.to_owned(), |text, (dir, mark)| abbreviate(&text, dir, mark, cfg!(windows)))
 }
 
-/// [`abbreviate_home`] for a given `home`. On Windows (`windows`) a path matches without regard to
-/// ASCII case and with either slash; elsewhere it matches exactly. A match must end the name: the home
+/// `text` with `dir` written as `mark`. On Windows (`windows`) a path matches without regard to ASCII
+/// case and with either slash; elsewhere it matches exactly. A match must end the name: the folder
 /// `C:\Users\Jo` is not found inside `C:\Users\Joana`.
-fn abbreviate(text: &str, home: &str, windows: bool) -> String {
-    let home = home.trim_end_matches(|c| c == '/' || (windows && c == '\\'));
-    // A home of `/` or a bare drive would turn every path into `~`.
-    if home.len() < 3 {
+fn abbreviate(text: &str, dir: &str, mark: &str, windows: bool) -> String {
+    let dir = dir.trim_end_matches(|c| c == '/' || (windows && c == '\\'));
+    // A folder of `/` or a bare drive would turn every path into the mark.
+    if dir.len() < 3 {
         return text.to_owned();
     }
     let sep = |b: u8| b == b'/' || (windows && b == b'\\');
     let same = |part: &str| {
-        part.len() == home.len()
-            && part.bytes().zip(home.bytes()).all(|(a, b)| a == b || (windows && (a.eq_ignore_ascii_case(&b) || (sep(a) && sep(b)))))
+        part.len() == dir.len()
+            && part.bytes().zip(dir.bytes()).all(|(a, b)| a == b || (windows && (a.eq_ignore_ascii_case(&b) || (sep(a) && sep(b)))))
     };
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
-        if let Some(part) = rest.get(..home.len())
+        if let Some(part) = rest.get(..dir.len())
             && same(part)
-            && rest.get(home.len()..).and_then(|after| after.chars().next()).is_none_or(|next| !(next.is_alphanumeric() || "-_.".contains(next)))
+            && rest.get(dir.len()..).and_then(|after| after.chars().next()).is_none_or(|next| !(next.is_alphanumeric() || "-_.".contains(next)))
         {
-            out.push('~');
-            rest = rest.get(home.len()..).unwrap_or_default();
+            out.push_str(mark);
+            rest = rest.get(dir.len()..).unwrap_or_default();
             continue;
         }
         out.push(c);
@@ -456,7 +479,7 @@ mod tests {
 
     #[test]
     fn the_home_folder_is_written_as_a_tilde() {
-        let win = |t: &str| abbreviate(t, r"C:\Users\Joana", true);
+        let win = |t: &str| abbreviate(t, r"C:\Users\Joana", "~", true);
         assert_eq!(
             win(r"C:\Users\Joana\AppData\Roaming\Local Mindmap\recovery could not be listed"),
             r"~\AppData\Roaming\Local Mindmap\recovery could not be listed"
@@ -468,9 +491,32 @@ mod tests {
             "another account's folder is not this one"
         );
         assert_eq!(win(r"(C:\Users\Joana): ação"), "(~): ação");
-        assert_eq!(abbreviate("/home/joana/.config and /home/Joana/x", "/home/joana/", false), "~/.config and /home/Joana/x", "exact on Unix");
-        assert_eq!(abbreviate("/x and C:\\y", "/", false), "/x and C:\\y", "a home of / is no home");
-        assert_eq!(abbreviate("anything", "", true), "anything");
+        assert_eq!(abbreviate("/home/joana/.config and /home/Joana/x", "/home/joana/", "~", false), "~/.config and /home/Joana/x", "exact on Unix");
+        assert_eq!(abbreviate("/x and C:\\y", "/", "~", false), "/x and C:\\y", "a home of / is no home");
+        assert_eq!(abbreviate("anything", "", "~", true), "anything");
+    }
+
+    #[test]
+    fn folders_outside_the_home_are_written_by_their_variable() {
+        let appdata = |t: &str| abbreviate(t, r"D:\Dados\joana\AppData\Roaming", "%APPDATA%", true);
+        assert_eq!(appdata(r"d:\dados\JOANA\AppData\Roaming\Local Mindmap\recovery"), r"%APPDATA%\Local Mindmap\recovery");
+        let share = abbreviate(r"\\server\profiles\joana\AppData\Local\x", r"\\server\profiles\joana\AppData\Local", "%LOCALAPPDATA%", true);
+        assert_eq!(share, r"%LOCALAPPDATA%\x");
+        assert_eq!(appdata(r"D:\Dados\joana\AppData\Roaming2\x"), r"D:\Dados\joana\AppData\Roaming2\x", "the same end of name");
+        assert_eq!(abbreviate("/data/joana/cfg/Local Mindmap", "/data/joana/cfg", "$XDG_CONFIG_HOME", false), "$XDG_CONFIG_HOME/Local Mindmap");
+    }
+
+    #[test]
+    fn a_log_that_never_moves_aside_starts_over_past_twice_the_limit() {
+        let dir = scratch("rotate-never");
+        std::fs::create_dir_all(dir.join(PREVIOUS).join("inside")).expect("dir");
+        std::fs::write(dir.join(FILE), vec![b'x'; usize::try_from(2 * MAX_BYTES).unwrap_or(0) + 1]).expect("huge");
+        let logger = logger();
+        logger.attach_dir(Some(&dir)).expect("attach");
+        warn(&logger, "localmindmap", "after starting over");
+        let text = std::fs::read_to_string(dir.join(FILE)).expect("read");
+        assert!(!text.contains('x') && text.ends_with("after starting over\n"), "{} bytes", text.len());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

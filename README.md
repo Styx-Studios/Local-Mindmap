@@ -85,8 +85,9 @@ the map is open: a change made by another program shows up only when you save, a
 - A crash leaves a record (time, version, the error and a backtrace) in `crash.log`, in the `logs` folder next to
   `recovery`. `localmindmap.log`, in the same folder, keeps the warnings and errors (a recovery copy that could
   not be written, preferences that could not be read) and the app's and the updater's informational lines. No
-  text of your maps goes into either file, and folder paths are written with your home folder as `~`, so your
-  account name stays out. Both stay on your computer; attach them to an issue if you report a problem.
+  text of your maps goes into either file. In folder paths your home folder is written as `~`, and the
+  settings and data folders, when they live elsewhere, by their variable (`%APPDATA%`, `%LOCALAPPDATA%`); a
+  path outside those, such as a map on another drive, may appear in full. Both stay on your computer; attach them to an issue if you report a problem.
 
 ### Keyboard only and screen readers
 

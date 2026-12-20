@@ -56,7 +56,8 @@ pub fn report(now_secs: u64, location: Option<&str>, message: Option<&str>, back
 }
 
 /// Appends `text` to `<dir>/crash.log`, moving a log past [`crate::logging::MAX_BYTES`] to `crash.1.log` first (or appending
-/// anyway when it cannot be moved: [`crate::logging::open_log`]). Returns the file.
+/// anyway when it cannot be moved, and starting it over past twice the limit, which loses the older
+/// records rather than filling the disk: [`crate::logging::open_log`]). Returns the file.
 pub fn record(dir: &Path, text: &str) -> io::Result<PathBuf> {
     let (path, mut file) = crate::logging::open_log(dir, FILE, "crash.1.log")?;
     file.write_all(text.as_bytes())?;
