@@ -496,6 +496,15 @@ mod tests {
         assert_eq!(abbreviate("anything", "", "~", true), "anything");
     }
 
+    /// Windows can also spell a folder by its short 8.3 name (`RUNNER~1` for `runneradmin`); asking
+    /// it for that name takes a system call this crate does not make, so the short spelling is
+    /// written as it is.
+    #[test]
+    fn only_the_long_spelling_of_the_home_is_abbreviated() {
+        let text = r"C:\Users\RUNNER~1\AppData\Local\Temp\x";
+        assert_eq!(abbreviate(text, r"C:\Users\runneradmin", "~", true), text);
+    }
+
     #[test]
     fn folders_outside_the_home_are_written_by_their_variable() {
         let appdata = |t: &str| abbreviate(t, r"D:\Dados\joana\AppData\Roaming", "%APPDATA%", true);

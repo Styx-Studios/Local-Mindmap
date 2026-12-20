@@ -87,7 +87,8 @@ the map is open: a change made by another program shows up only when you save, a
   not be written, preferences that could not be read) and the app's and the updater's informational lines. No
   text of your maps goes into either file. In folder paths your home folder is written as `~`, and the
   settings and data folders, when they live elsewhere, by their variable (`%APPDATA%`, `%LOCALAPPDATA%`); a
-  path outside those, such as a map on another drive, may appear in full. Both stay on your computer; attach them to an issue if you report a problem.
+  path outside those, such as a map on another drive, may appear in full. Only the usual spelling of these
+  folders is shortened: Windows' abbreviated form of a long name (such as `RUNNER~1`) appears as it is. Both stay on your computer; attach them to an issue if you report a problem.
 
 ### Keyboard only and screen readers
 

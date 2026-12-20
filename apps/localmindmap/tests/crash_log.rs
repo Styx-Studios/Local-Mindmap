@@ -7,7 +7,8 @@
 //! The run must not touch the user's folders. The settings folder follows `APPDATA` (Windows) and
 //! `XDG_CONFIG_HOME` (Linux), the AI connections follow `LOCAL_AI_TEST_DIR`, and the updater's
 //! folders, which on Windows come from the system and not from the environment, follow the program
-//! when a `portable.txt` sits beside it: so the binary runs from a scratch folder of its own.
+//! when a `portable.txt` sits beside it: so the binary runs from a scratch folder of its own, which is
+//! also its home (`HOME`, `USERPROFILE`).
 #![cfg(debug_assertions)]
 
 use std::path::{Path, PathBuf};
@@ -50,6 +51,12 @@ fn run_panicking(home: &Path) -> Output {
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_CACHE_HOME", home.join("cache"))
         .env("HOME", home)
+        // The home folder too (what `home_dir` reads on Windows), so the log abbreviates the same way
+        // wherever the scratch folder is: on a CI runner `TEMP` holds the short `RUNNER~1` name of the
+        // home, which is not the home's own spelling. Nothing that runs before the panic follows it to
+        // a real folder: the updater's folders come from the system, and `portable.txt` keeps them
+        // beside the program.
+        .env("USERPROFILE", home)
         .env("LOCAL_AI_TEST_DIR", home.join("ai"))
         .env("LOCALMINDMAP_RECOVERY_DIR", home.join("recovery"))
         .env("LOCALMINDMAP_TEST_PANIC", "1")
