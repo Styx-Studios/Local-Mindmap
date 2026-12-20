@@ -510,7 +510,13 @@ fn read_copy(path: &Path) -> Result<CopyIn, Unread> {
 /// link refuses an existing name atomically; where the file system has none, the check comes first.
 fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     match fs::hard_link(from, to) {
-        Ok(()) => fs::remove_file(from),
+        // The old name has to go too; when it cannot (another program holds the file without sharing
+        // it for delete), the new name goes back, so the next start does not add one more.
+        Ok(()) => fs::remove_file(from).inspect_err(|_| {
+            if let Err(e) = fs::remove_file(to) {
+                log::warn!("recovery: {} could not be undone: {e}; the copy now has two names", to.display());
+            }
+        }),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
         Err(_) if fs::symlink_metadata(to).is_ok() => Err(io::ErrorKind::AlreadyExists.into()),
         Err(_) => fs::rename(from, to),
@@ -937,6 +943,29 @@ mod tests {
         assert!(titles.contains(&"Newer copy".to_string()), "{titles:?}");
         assert!(!temp.exists());
         drop(fresh);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Another program (an antivirus) holds the unreadable copy open without sharing it for delete:
+    /// it cannot be moved, and no start may pile up more names for it.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_held_open_is_not_given_a_new_name_at_every_start() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = scratch("unreadable-held");
+        fs::create_dir_all(&root).expect("dir");
+        let copy = root.join("123-abc.recovery");
+        fs::write(&copy, b"{ held").expect("write");
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, without FILE_SHARE_DELETE.
+        let holder = OpenOptions::new().read(true).share_mode(0x1 | 0x2).open(&copy).expect("hold");
+        for _ in 0..2 {
+            let scan = Store::open(root.clone()).expect("open").scan();
+            assert_eq!(scan.unreadable.len(), 1, "still reported: {:?}", names(&root));
+        }
+        drop(holder);
+        let aside: Vec<String> = names(&root).into_iter().filter(|n| n.contains(".unreadable")).collect();
+        assert!(aside.len() <= 1, "{:?}", names(&root));
+        assert_eq!(fs::read(&copy).ok().or_else(|| aside.first().and_then(|n| fs::read(root.join(n)).ok())).as_deref(), Some(&b"{ held"[..]));
         let _ = fs::remove_dir_all(&root);
     }
 
