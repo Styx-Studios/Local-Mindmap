@@ -82,7 +82,9 @@ the map is open: a change made by another program shows up only when you save, a
   save" and a normal close remove the copy. The copies of another window that is still running are left alone.
   A copy that cannot be read is reported and kept beside the others as `*.recovery.unreadable`, never deleted.
 - A crash leaves a record (time, version, the error and a backtrace) in `crash.log`, in the `logs` folder next to
-  `recovery`. It stays on your computer; attach it to an issue if you report the crash.
+  `recovery`. Warnings (a recovery copy that could not be written, preferences that could not be read) go to
+  `localmindmap.log` in the same folder, which never holds the text of your maps. Both stay on your computer;
+  attach them to an issue if you report a problem.
 
 ### Keyboard only and screen readers
 
@@ -105,7 +107,7 @@ What is weak or missing is in the [roadmap](ROADMAP.md).
   OpenCode Zen or Go) with your key, which the operating system's keychain holds, or any OpenAI-compatible
   base URL, which is how a local server such as Ollama or llama.cpp fits in (a base URL on this computer needs
   no key). Only what you send goes to that provider. No model ships with the app.
-- No account, analytics or crash reporting: the crash log and the recovery copies stay on your computer.
+- No account, analytics or crash reporting: the logs and the recovery copies stay on your computer.
 
 ## Download
 

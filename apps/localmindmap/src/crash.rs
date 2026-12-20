@@ -81,7 +81,8 @@ fn redact_quoted(message: &str) -> String {
 }
 
 /// `YYYY-MM-DD HH:MM:SS` in UTC (the time zone needs the system's database, which the hook avoids).
-fn utc(secs: u64) -> String {
+/// The log file's lines use it too ([`crate::logging`]).
+pub fn utc(secs: u64) -> String {
     let days = i64::try_from(secs / 86_400).unwrap_or_default();
     let rest = secs % 86_400;
     // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).

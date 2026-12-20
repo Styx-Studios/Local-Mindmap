@@ -81,7 +81,9 @@ changing anything:** the rules below are the summary, not the whole.
   renamed to `*.recovery.unreadable`; `mod.rs` the cadence and `default_root`, the one place that reads
   `LOCALMINDMAP_RECOVERY_DIR`; `prompt.rs` the Recover/Discard modal), `crash.rs` (the panic hook that appends to
   `logs/crash.log`; `tests/crash_log.rs` runs the debug binary with `LOCALMINDMAP_TEST_PANIC`, a switch release
-  builds do not have, and checks the record), `export.rs`
+  builds do not have, and checks the record), `logging.rs` (the `log::` records:
+  standard error and `logs/localmindmap.log`, shared by every window, moved aside past 1 MiB like `crash.log`;
+  `RUST_LOG` overrides the levels), `export.rs`
   (Markdown/HTML/SVG), `png.rs` (the PNG through epaint's tessellation), `theme.rs` (the 7 themes, with the
   craft light one), `doc.rs` (the open map and the file), `prefs.rs` (language and theme), `legacy.rs` (the
   "Local Mind" names: prefs/data/cache/portable folders and keyring keys that the migration

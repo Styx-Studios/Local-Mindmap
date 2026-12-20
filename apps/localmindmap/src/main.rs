@@ -23,6 +23,7 @@ mod fonts;
 mod i18n;
 mod legacy;
 mod live;
+mod logging;
 mod pickers;
 mod png;
 mod prefs;
@@ -126,12 +127,23 @@ fn main() -> eframe::Result {
     // folders. Before the update helper: its failure path creates `<data>/logs`, and a folder that
     // already exists at the new name leaves the old updater folder with nowhere to move — it would
     // never be migrated.
+    //
+    // The logger comes first so the migration's own warnings are kept; they reach the log file once it
+    // is attached below.
+    let logger = logging::install();
     legacy::migrate_all();
 
-    // From here on a panic leaves a record in `<config>/Local Mindmap/logs/crash.log` (after the
-    // migration, so that folder is never created under the new name before the old one moves). The
-    // unsaved map itself is kept by the recovery copy (`recovery.rs`).
-    crash::install(crash::log_dir());
+    // From here on a panic leaves a record in `<config>/Local Mindmap/logs/crash.log`, and `log::`
+    // records go to `localmindmap.log` beside it (after the migration, so that folder is never created
+    // under the new name before the old one moves). The unsaved map itself is kept by the recovery
+    // copy (`recovery.rs`).
+    let logs = crash::log_dir();
+    if let Some(logger) = logger
+        && let Err(e) = logger.attach_dir(logs.as_deref())
+    {
+        log::warn!("no log file this run: {e}");
+    }
+    crash::install(logs);
     #[cfg(debug_assertions)]
     panic_if_asked();
 

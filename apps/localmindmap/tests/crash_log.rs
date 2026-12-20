@@ -79,3 +79,16 @@ fn a_panic_leaves_a_crash_log_in_the_settings_folder() {
     assert!(log.contains("panic requested by LOCALMINDMAP_TEST_PANIC"), "{log}");
     assert!(!log.contains("map text"), "text quoted between backticks is left out: {log}");
 }
+
+#[test]
+fn warnings_reach_the_log_file_beside_the_crash_log() {
+    let home = Home::new("log");
+    let home = &home.0;
+    let output = run_panicking(home);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let log = std::fs::read_to_string(logs(home).join("localmindmap.log")).unwrap_or_else(|e| panic!("no localmindmap.log ({e}); stderr: {stderr}"));
+    // Logged by the AI crate during the folder migration, before the log file was opened.
+    assert!(log.contains("WARN") && log.contains("LOCAL_AI_TEST_DIR is set"), "{log}");
+    // Logged by the app once the file was open.
+    assert!(log.contains("LOCALMINDMAP_TEST_PANIC is set: panicking on purpose"), "{log}");
+}
