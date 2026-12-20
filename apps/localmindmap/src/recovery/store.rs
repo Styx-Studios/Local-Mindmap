@@ -492,7 +492,7 @@ fn remove_quietly(path: &Path) {
 }
 
 /// The folder, readable by its owner only on Unix (the copies hold the user's maps).
-fn private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

@@ -89,6 +89,8 @@ fn warnings_reach_the_log_file_beside_the_crash_log() {
     let log = std::fs::read_to_string(logs(home).join("localmindmap.log")).unwrap_or_else(|e| panic!("no localmindmap.log ({e}); stderr: {stderr}"));
     // Logged by the AI crate during the folder migration, before the log file was opened.
     assert!(log.contains("WARN") && log.contains("LOCAL_AI_TEST_DIR is set"), "{log}");
+    // The folder in that line is under the home folder, written as `~` (the account name stays out).
+    assert!(log.contains("go to ~"), "{log}");
     // Logged by the app once the file was open.
     assert!(log.contains("LOCALMINDMAP_TEST_PANIC is set: panicking on purpose"), "{log}");
 }

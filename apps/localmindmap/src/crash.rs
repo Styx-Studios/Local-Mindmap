@@ -8,9 +8,9 @@
 //!
 //! The hook must never panic itself (a panic inside a panic hook aborts): every write is allowed to
 //! fail, and its error is dropped, because there is nowhere left to report it. Text the panic message
-//! quotes between backticks (a slice of a string, which can be the user's map) is left out.
+//! quotes between backticks (a slice of a string, which can be the user's map) is left out, and the
+//! user's home folder is written as `~` ([`crate::logging::abbreviate_home`]).
 
-use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -18,8 +18,6 @@ use crate::suite_entry::APP;
 
 /// The record's file name inside the logs folder.
 pub const FILE: &str = "crash.log";
-/// Past this size the log is moved to `crash.1.log` (replacing the older one) before the next record.
-const MAX_BYTES: u64 = 1024 * 1024;
 
 /// `<config>/<App Name>/logs`, where the crash records go.
 pub fn log_dir() -> Option<PathBuf> {
@@ -35,6 +33,8 @@ pub fn install(dir: Option<PathBuf>) {
             let location = info.location().map(ToString::to_string);
             let trace = std::backtrace::Backtrace::force_capture().to_string();
             let text = report(crate::recovery::now_secs(), location.as_deref(), info.payload_as_str(), &trace);
+            // The record is meant for a bug report: the user's account name stays out of it.
+            let text = crate::logging::abbreviate_home(&text);
             // Nowhere left to report a failure to: the previous hook still prints the panic.
             let _ = record(dir, &text);
         }
@@ -55,14 +55,10 @@ pub fn report(now_secs: u64, location: Option<&str>, message: Option<&str>, back
     )
 }
 
-/// Appends `text` to `<dir>/crash.log`, moving a log past [`MAX_BYTES`] aside first. Returns the file.
+/// Appends `text` to `<dir>/crash.log`, moving a log past [`crate::logging::MAX_BYTES`] to `crash.1.log` first (or appending
+/// anyway when it cannot be moved: [`crate::logging::open_log`]). Returns the file.
 pub fn record(dir: &Path, text: &str) -> io::Result<PathBuf> {
-    fs::create_dir_all(dir)?;
-    let path = dir.join(FILE);
-    if fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES) {
-        fs::rename(&path, dir.join("crash.1.log"))?;
-    }
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    let (path, mut file) = crate::logging::open_log(dir, FILE, "crash.1.log")?;
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     Ok(path)
@@ -101,6 +97,7 @@ pub fn utc(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("localmindmap-crash-{tag}-{}", std::process::id()));
@@ -140,10 +137,21 @@ mod tests {
         record(&dir, "second\n").expect("record");
         assert_eq!(fs::read_to_string(&path).expect("read"), "first\nsecond\n");
 
-        fs::write(&path, vec![b'x'; usize::try_from(MAX_BYTES).unwrap_or(0) + 1]).expect("big");
+        fs::write(&path, vec![b'x'; usize::try_from(crate::logging::MAX_BYTES).unwrap_or(0) + 1]).expect("big");
         record(&dir, "third\n").expect("record");
         assert_eq!(fs::read_to_string(&path).expect("read"), "third\n");
         assert!(dir.join("crash.1.log").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_record_is_written_even_when_the_old_log_cannot_be_moved_aside() {
+        let dir = scratch("rotate-blocked");
+        // A folder that is not empty where `crash.1.log` goes: no rename replaces it.
+        fs::create_dir_all(dir.join("crash.1.log").join("inside")).expect("dir");
+        fs::write(dir.join(FILE), vec![b'x'; usize::try_from(crate::logging::MAX_BYTES).unwrap_or(0) + 1]).expect("big");
+        let path = record(&dir, "after a failed rotation\n").expect("the crash is still recorded");
+        assert!(fs::read_to_string(&path).expect("read").ends_with("after a failed rotation\n"));
         let _ = fs::remove_dir_all(&dir);
     }
 

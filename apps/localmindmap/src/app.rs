@@ -1029,7 +1029,7 @@ impl LocalApp {
                     Some(Pending::Export(kind)) => self.export_to(&path, kind),
                     Some(Pending::Open) => self.open_picked(ctx, path),
                     // An answer is only ever acted on as what its picker was asked for.
-                    None => log::warn!("a file picker answered with nothing waiting for it; {} was not used", path.display()),
+                    None => log::warn!("a file picker answered with nothing waiting for it; the file was not used"),
                 },
             }
         }

@@ -82,9 +82,10 @@ the map is open: a change made by another program shows up only when you save, a
   save" and a normal close remove the copy. The copies of another window that is still running are left alone.
   A copy that cannot be read is reported and kept beside the others as `*.recovery.unreadable`, never deleted.
 - A crash leaves a record (time, version, the error and a backtrace) in `crash.log`, in the `logs` folder next to
-  `recovery`. Warnings (a recovery copy that could not be written, preferences that could not be read) go to
-  `localmindmap.log` in the same folder, which never holds the text of your maps. Both stay on your computer;
-  attach them to an issue if you report a problem.
+  `recovery`. `localmindmap.log`, in the same folder, keeps the warnings and errors (a recovery copy that could
+  not be written, preferences that could not be read) and the app's and the updater's informational lines. No
+  text of your maps goes into either file, and folder paths are written with your home folder as `~`, so your
+  account name stays out. Both stay on your computer; attach them to an issue if you report a problem.
 
 ### Keyboard only and screen readers
 

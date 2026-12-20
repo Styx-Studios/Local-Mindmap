@@ -19,6 +19,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use prompt::{Answer, prompt};
+/// The private folder the log files use too.
+pub(crate) use store::private_dir;
 pub use store::{Found, Scan, Store};
 
 use crate::doc::Document;

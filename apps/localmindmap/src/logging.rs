@@ -6,9 +6,14 @@
 //! `<config>/Local Mindmap/logs/localmindmap.log`, next to `crash.log` ([`crate::crash`]).
 //!
 //! Every window is its own process and they all append to the same file, so each line carries the
-//! process id. The size is kept the way `crash.log` keeps it: a log past [`MAX_BYTES`] when a window
-//! starts is moved to `localmindmap.1.log` (replacing the older one), and one run writes at most
-//! [`MAX_BYTES`] (a runaway warning cannot fill the disk).
+//! process id. The size is kept the way `crash.log` keeps it ([`open_log`]): a log past [`MAX_BYTES`]
+//! when a window starts is moved to `localmindmap.1.log` (replacing the older one), and one run writes
+//! at most [`MAX_BYTES`] (a runaway warning cannot fill the disk). A log that cannot be moved aside (open
+//! in another program) is appended to all the same.
+//!
+//! The file is meant to be attached to a bug report, so the user's home folder is written as `~`
+//! ([`abbreviate_home`]): folder paths in the messages do not carry the account name. No message of
+//! the app quotes the text of a map. On Unix the folder and the file are readable by their owner only.
 //!
 //! Levels: `info` for the app's own crates and the updater, `warn` for everything else (wgpu and naga
 //! are chatty). `RUST_LOG` replaces that with env_logger-style directives (`debug`,
@@ -86,22 +91,76 @@ fn matches(name: &str, target: &str) -> bool {
     }
 }
 
-/// One line: `<UTC time> <LEVEL> [<process id> <thread>] <target>: <message>\n`.
-pub fn format_line(now_secs: u64, level: log::Level, thread: &str, target: &str, message: &str) -> String {
+/// One line: `<UTC time> <LEVEL> [<process id>] <target>: <message>\n`.
+pub fn format_line(now_secs: u64, level: log::Level, target: &str, message: &str) -> String {
     let message = message.strip_suffix('\n').unwrap_or(message);
-    format!("{} {level:<5} [{} {thread}] {target}: {message}\n", crate::crash::utc(now_secs), std::process::id())
+    format!("{} {level:<5} [{}] {target}: {message}\n", crate::crash::utc(now_secs), std::process::id())
 }
 
-/// Opens `<dir>/localmindmap.log` for appending (the folder is created when missing), moving a log
-/// past [`MAX_BYTES`] aside first.
-pub fn open(dir: &Path) -> std::io::Result<(PathBuf, File)> {
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(FILE);
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES) {
-        std::fs::rename(&path, dir.join(PREVIOUS))?;
+/// Opens `<dir>/<name>` for appending (the folder is created when missing, private on Unix), moving a
+/// file past [`MAX_BYTES`] to `<dir>/<previous>` first. A file that cannot be moved aside is appended to
+/// anyway, with a word on standard error: losing the record would be worse than a long file.
+/// `crash.log` uses it too.
+pub fn open_log(dir: &Path, name: &str, previous: &str) -> std::io::Result<(PathBuf, File)> {
+    crate::recovery::private_dir(dir)?;
+    let path = dir.join(name);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES)
+        && let Err(e) = std::fs::rename(&path, dir.join(previous))
+    {
+        // Standard error only: the log is what is being opened (and the panic hook calls this too).
+        let _ = writeln!(std::io::stderr(), "{}: {name} could not be moved aside ({e}); appending to it", crate::suite_entry::APP.id);
     }
-    let file = OpenOptions::new().create(true).append(true).open(&path)?;
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&path)?;
     Ok((path, file))
+}
+
+/// `text` with every mention of the user's home folder written as `~`, for what goes into the log
+/// files. The home folder of this run comes from the system; nothing to do without one.
+pub fn abbreviate_home(text: &str) -> String {
+    static HOME: OnceLock<Option<String>> = OnceLock::new();
+    let home = HOME.get_or_init(|| std::env::home_dir().and_then(|h| h.to_str().map(str::to_owned)));
+    match home {
+        Some(home) => abbreviate(text, home, cfg!(windows)),
+        None => text.to_owned(),
+    }
+}
+
+/// [`abbreviate_home`] for a given `home`. On Windows (`windows`) a path matches without regard to
+/// ASCII case and with either slash; elsewhere it matches exactly. A match must end the name: the home
+/// `C:\Users\Jo` is not found inside `C:\Users\Joana`.
+fn abbreviate(text: &str, home: &str, windows: bool) -> String {
+    let home = home.trim_end_matches(|c| c == '/' || (windows && c == '\\'));
+    // A home of `/` or a bare drive would turn every path into `~`.
+    if home.len() < 3 {
+        return text.to_owned();
+    }
+    let sep = |b: u8| b == b'/' || (windows && b == b'\\');
+    let same = |part: &str| {
+        part.len() == home.len()
+            && part.bytes().zip(home.bytes()).all(|(a, b)| a == b || (windows && (a.eq_ignore_ascii_case(&b) || (sep(a) && sep(b)))))
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if let Some(part) = rest.get(..home.len())
+            && same(part)
+            && rest.get(home.len()..).and_then(|after| after.chars().next()).is_none_or(|next| !(next.is_alphanumeric() || "-_.".contains(next)))
+        {
+            out.push('~');
+            rest = rest.get(home.len()..).unwrap_or_default();
+            continue;
+        }
+        out.push(c);
+        rest = rest.get(c.len_utf8()..).unwrap_or_default();
+    }
+    out
 }
 
 /// Where lines go besides standard error: kept in memory until a file is attached, then appended to
@@ -191,6 +250,12 @@ impl AppLogger {
         AppLogger { filter, stderr, sink: Mutex::new(Sink::new(MAX_BYTES)) }
     }
 
+    /// This run has no log file (the agent commands: their protocol is on standard output, so their
+    /// records go to standard error only).
+    pub fn stderr_only(&self) {
+        self.sink.lock().unwrap_or_else(PoisonError::into_inner).no_file();
+    }
+
     /// Sends records to the log in `dir` (`None`: there is no settings folder); returns the file.
     /// On an error standard error stays the only sink.
     pub fn attach_dir(&self, dir: Option<&Path>) -> Result<PathBuf, String> {
@@ -200,7 +265,7 @@ impl AppLogger {
             sink.no_file();
             return Err("no settings folder".into());
         };
-        match open(dir) {
+        match open_log(dir, FILE, PREVIOUS) {
             Ok((path, file)) => {
                 sink.attach(file);
                 Ok(path)
@@ -223,9 +288,7 @@ impl log::Log for AppLogger {
             return;
         }
         // Formatted before the sink is locked, so a message that logs while it is formatted can't deadlock.
-        let thread = std::thread::current();
-        let line =
-            format_line(crate::recovery::now_secs(), record.level(), thread.name().unwrap_or("?"), record.target(), &record.args().to_string());
+        let line = format_line(crate::recovery::now_secs(), record.level(), record.target(), &abbreviate_home(&record.args().to_string()));
         if self.stderr {
             // No terminal (a Windows GUI build, a closed pipe) is not an error worth reporting.
             let _ = std::io::stderr().write_all(line.as_bytes());
@@ -279,7 +342,7 @@ mod tests {
         assert!(text.contains("WARN  ["), "{text}");
         assert!(text.contains("localmindmap::legacy: before the folder was known"), "{text}");
         assert!(text.contains("localmindmap::recovery::store: recovery: the copy could not be written"), "{text}");
-        assert!(text.contains(&format!("[{} ", std::process::id())), "{text}");
+        assert!(text.contains(&format!("[{}] ", std::process::id())), "{text}");
         assert_eq!(path, dir.join(FILE));
         let _ = std::fs::remove_dir_all(scratch("warn"));
     }
@@ -323,6 +386,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A log past the limit with something in the way of `localmindmap.1.log`: a folder that is not
+    /// empty, which no rename replaces on any system.
+    fn blocked_rotation(tag: &str) -> PathBuf {
+        let dir = scratch(tag);
+        std::fs::create_dir_all(dir.join(PREVIOUS).join("inside")).expect("dir");
+        std::fs::write(dir.join(FILE), vec![b'x'; usize::try_from(MAX_BYTES).unwrap_or(0) + 1]).expect("big");
+        dir
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_moved_aside_is_still_written_to() {
+        let dir = blocked_rotation("rotate-blocked");
+        let logger = logger();
+        logger.attach_dir(Some(&dir)).expect("the run keeps its log");
+        warn(&logger, "localmindmap", "after a failed rotation");
+        assert!(std::fs::read_to_string(dir.join(FILE)).expect("read").ends_with("after a failed rotation\n"));
+        assert!(dir.join(PREVIOUS).join("inside").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The case from the field: the log open in another program that does not share it for delete.
+    #[cfg(windows)]
+    #[test]
+    fn a_log_held_open_by_another_program_is_still_written_to() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = scratch("rotate-held");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join(FILE), vec![b'x'; usize::try_from(MAX_BYTES).unwrap_or(0) + 1]).expect("big");
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, without FILE_SHARE_DELETE: a rename is refused.
+        let holder = OpenOptions::new().read(true).share_mode(0x1 | 0x2).open(dir.join(FILE)).expect("hold");
+        let logger = logger();
+        logger.attach_dir(Some(&dir)).expect("the run keeps its log");
+        warn(&logger, "localmindmap", "while another program holds it");
+        drop(holder);
+        assert!(std::fs::read_to_string(dir.join(FILE)).expect("read").ends_with("while another program holds it\n"));
+        assert!(!dir.join(PREVIOUS).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn one_run_writes_at_most_its_share() {
         let dir = scratch("cap");
@@ -350,6 +452,25 @@ mod tests {
         sink.no_file();
         sink.write("line\n");
         assert!(sink.pending.is_empty());
+    }
+
+    #[test]
+    fn the_home_folder_is_written_as_a_tilde() {
+        let win = |t: &str| abbreviate(t, r"C:\Users\Joana", true);
+        assert_eq!(
+            win(r"C:\Users\Joana\AppData\Roaming\Local Mindmap\recovery could not be listed"),
+            r"~\AppData\Roaming\Local Mindmap\recovery could not be listed"
+        );
+        assert_eq!(win("c:/users/JOANA/maps and C:\\Users\\Joana"), "~/maps and ~");
+        assert_eq!(
+            win(r"C:\Users\Joanabc\x and C:\Users\Joana.old"),
+            r"C:\Users\Joanabc\x and C:\Users\Joana.old",
+            "another account's folder is not this one"
+        );
+        assert_eq!(win(r"(C:\Users\Joana): ação"), "(~): ação");
+        assert_eq!(abbreviate("/home/joana/.config and /home/Joana/x", "/home/joana/", false), "~/.config and /home/Joana/x", "exact on Unix");
+        assert_eq!(abbreviate("/x and C:\\y", "/", false), "/x and C:\\y", "a home of / is no home");
+        assert_eq!(abbreviate("anything", "", true), "anything");
     }
 
     #[test]
