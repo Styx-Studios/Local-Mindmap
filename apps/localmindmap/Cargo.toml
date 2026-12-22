@@ -49,6 +49,9 @@ local-ai = { workspace = true }
 egui_kittest = { workspace = true }
 # Keyboard reach: Tab stops at every enabled input widget of each screen and dialog.
 craft-a11y = { path = "../../libs/craft-libs/crates/a11y" }
+# The control channel's test support (`control_auth::testing`): temporary token folders and an
+# isolated child, so no test reads the user's profile, `LOCALMINDMAP_CONTROL_TOKEN` or port 7979.
+craft-mcp = { workspace = true, features = ["testing"] }
 
 [build-dependencies]
 # Icon + VERSIONINFO for localmindmap.exe; build.rs only uses it when targeting Windows.
