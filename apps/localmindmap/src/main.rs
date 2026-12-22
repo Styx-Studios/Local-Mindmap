@@ -219,7 +219,8 @@ fn main() -> eframe::Result {
     );
     let frame = choice.into_frame();
     let mut options = eframe::NativeOptions { viewport, ..Default::default() };
-    // Before the window exists: on Windows, DirectX 12 alone (see `craft_platform::graphics`).
+    // Before the window exists: on Windows, never Vulkan, and OpenGL only where DirectX 12 has no
+    // usable GPU (see `craft_platform::graphics`).
     craft_platform::graphics::configure(&mut options);
     eframe::run_native(
         APP.name,
