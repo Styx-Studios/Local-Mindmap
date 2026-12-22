@@ -346,10 +346,11 @@ fn an_invalid_token_variable_stops_the_control_channel_before_the_window() {
     assert!(stderr.contains("control token") && stderr.contains("stays closed"), "{stderr}");
 }
 
-/// With `--control-token`, an invalid variable is not looked at: on a port the test holds, the app
-/// stops at the port (`cannot listen`), not at the variable.
+/// On a port the test holds, the app stops at the port (`cannot listen`) before any token is set
+/// up, so an invalid variable is neither named nor printed. That the flag wins over the variable
+/// is the lib's own test (`the_flag_wins_over_the_variable`); this one does not show it.
 #[test]
-fn the_token_flag_is_used_before_an_invalid_variable_is_looked_at() {
+fn a_taken_port_stops_the_app_before_the_token_and_the_variable_is_not_printed() {
     let tmp = TestTokenDir::new("flag-wins").expect("temp folder");
     let held = loopback();
     let port = held.local_addr().expect("local addr").port().to_string();

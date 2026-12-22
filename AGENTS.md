@@ -166,8 +166,8 @@ refused before connecting). The channel is authenticated with the suite's `craft
   of its own (`std::process::Command` is not used outside tests); the system's opener behind a link
   (`ctx.open_url`), the updater's helper and the file picker never inherit the variable. An invalid value is an
   error only where the suite's lib says so: with `--control` and no `--control-token`, and in `mcp` (with or
-  without `--connect`). On Linux the process's initial environment stays readable in `/proc/PID/environ` by the
-  same user.
+  without `--connect`, but not with `--headless` or a root flag, which never look for the app). On Linux the
+  process's initial environment stays readable in `/proc/PID/environ` by the same user.
 - **The file's life.** The `Control` (in `LocalApp::control`) owns the `ServerToken` and the gate's `AcceptLoop`;
   the main thread drops it when the window closes, which stops the channel and removes the file. Nothing removes
   it when the process is killed, the session ends under it, or a panic does not unwind to the app's state: the
@@ -197,7 +197,7 @@ refused before connecting). The channel is authenticated with the suite's `craft
   (`TestTokenDir::reach_app`, with a free port as the default one) and the isolated child in
   `tests/agent_native.rs`, whose `binary()` is always isolated; the gate's limits are short in tests. The window's
   own binary is started with `--control` only on the two paths that end before the window (an invalid variable;
-  `--control-token` on a port the test holds, which shows the flag is taken before the variable is looked at),
+  a port the test holds, where the app stops before any token is set up and prints nothing of the variable),
   each under a deadline that kills it if it goes on. Those runs pass through the folder migration, the log file
   and the crash hook first, so `window_binary()` also runs a portable copy of the program with every settings,
   data, AI and recovery folder inside the test's folder, as `tests/crash_log.rs` does. A channel that opens leads
