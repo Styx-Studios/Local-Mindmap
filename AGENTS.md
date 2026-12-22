@@ -56,7 +56,8 @@ changing anything:** the rules below are the summary, not the whole.
   `max_width=150`/`use_small_heuristics="Max"` lives there); without it CI's rustfmt reformats the whole crate
   in the wrong style and the damage spreads to every app of the suite.
 - **Never-crash:** no `unwrap`/`expect`/`panic!`/`unreachable!`/`todo!` outside tests (clippy
-  blocks them), `unsafe` forbidden. Every input (path, file, argument) is hostile until proven
+  blocks them), `unsafe` denied (the one exception is the `remove_var` of the control token's variable at the
+  top of `main`, which `#[allow]`s it there alone). Every input (path, file, argument) is hostile until proven
   otherwise.
 - **The map belongs to the user:** no field lost in the `.tmind` round-trip, no field added that the file
   did not have (`updatedAt` aside, which an edit stamps), no non-atomic write, and no save over a file another
@@ -143,12 +144,72 @@ The map is the document: the headless mode opens, edits, saves and exports **thr
 `.tmind`), and the window uses the same functions in `src/live.rs`. What needs the window (viewport,
 dialogs, AI panel, updater, quit) says `appOnly` and the headless mode refuses it, pointing to live mode.
 
-Live mode: `localmindmap --control PORT` opens the JSON channel on `127.0.0.1` and
+Live mode: `localmindmap --control PORT` (1 to 65535) opens the JSON channel on `127.0.0.1` and
 `localmindmap mcp --connect PORT` connects MCP to it (bare port = loopback; a host that is not loopback is
-refused before connecting). `--automation-read-root DIR`/`--automation-write-root DIR`
+refused before connecting). The channel is authenticated with the suite's `craft_mcp::control_auth`
+(`src/automation/control.rs`; the rules are the README of `libs/craft-libs/crates/mcp`):
+
+- **Handshake.** The first line of every connection must be `{"id":…,"method":"auth","params":{"token":"…"}}`.
+  A wrong or missing token, or no line within 10 s, is answered `authentication required` and closed before any
+  line it sent runs. Two refusals say `busy` instead: a connection still waiting when the gate needs its place
+  (16 waiting at once; the oldest gives way), and a ninth authenticated connection (8 are served at once).
+- **The token.** `--control-token TOKEN` (at least 16 bytes of UTF-8), else `LOCALMINDMAP_CONTROL_TOKEN`, else a
+  random one written to `control-PORT.token` for the port the listener really has, in
+  `%USERPROFILE%\.localmindmap` on Windows (the profile's ACL: the user, the administrators and `SYSTEM` can read
+  it) or `$XDG_RUNTIME_DIR/localmindmap` / `~/.cache/localmindmap` elsewhere (0600 in a 0700 folder). The channel
+  name is `localmindmap` (`control::CHANNEL`). When no token can be set up (an invalid variable, no user folder, a
+  folder that is a link) the app does not start, as with a taken port; the reason goes to stderr.
+- **The variable never reaches a child.** `main` takes `LOCALMINDMAP_CONTROL_TOKEN` out of its own environment as
+  its first statement, in every mode (`var_os` and `remove_var`, before any thread exists; the crate denies
+  `unsafe` and allows it on that block alone), and hands the value over: to the window's channel
+  (`ServerToken::establish_with_variable`) and to `mcp` (`reach_app_with_variable`). The app starts no process
+  of its own (`std::process::Command` is not used outside tests); the system's opener behind a link
+  (`ctx.open_url`), the updater's helper and the file picker never inherit the variable. An invalid value is an
+  error only where the suite's lib says so: with `--control` and no `--control-token`, and in `mcp` (with or
+  without `--connect`). On Linux the process's initial environment stays readable in `/proc/PID/environ` by the
+  same user.
+- **The file's life.** The `Control` (in `LocalApp::control`) owns the `ServerToken` and the gate's `AcceptLoop`;
+  the main thread drops it when the window closes, which stops the channel and removes the file. Nothing removes
+  it when the process is killed, the session ends under it, or a panic does not unwind to the app's state: the
+  file then stays until the next run on the same port replaces it (or, with a chosen token, removes it). The
+  window's argument mistakes (`std::process::exit(2)`) are checked before the channel opens, and nothing calls
+  `std::process::exit` after it; an exit path added there must drop the `Control` first.
+- **Idle connections.** An authenticated connection that sends nothing for 600 s is closed by the app without a
+  word; `Remote` (the `mcp` bridge) notices and reconnects, with the token, at its next call.
+- **The client.** `mcp --connect PORT` sends `--control-token TOKEN`, else the token in `--control-token-file FILE`,
+  else `LOCALMINDMAP_CONTROL_TOKEN`, else the file the app generated for that port, so an agent of the same user
+  needs no flag when the app's token was generated (a token chosen with the flag or the variable writes no file:
+  the client then needs it too). The token flags need `--connect`. `mcp` without `--connect` drives the app at
+  127.0.0.1:7979 only when this app's generated file for that port is there, sending only that file's token.
+  Otherwise it runs headless, with the reason on stderr (`localmindmap: headless (…)`): no such file, nothing
+  listening there, or something there that is not this app's channel. It is an error instead when the variable
+  is not a token, the file cannot be read, or the app is busy (or takes the token and closes without a word).
+  Every `mcp` error goes to stderr: stdout is the client's JSON-RPC channel. "start the app with
+  `--control PORT`" is said only when nothing listens at a port given with `--connect`.
+- **Gate events** (`on_event`) run on the gate's threads, the accepting one included: the callback only
+  `try_send`s the two worth saying (a failing listener, no thread for a connection) to a bounded channel, and a
+  `control-log` thread writes them, so a full stderr pipe never blocks the accept loop (nor the window's close,
+  which waits for it). After the channel opens, every message uses `let _ = writeln!(stderr)`, never
+  `eprintln!`, which panics on a failed write. No profile sets `panic = "abort"`, but a panic that does not
+  unwind to the app's state would leave the token file.
+- **Tests** never touch the real profile, variable or port 7979: `craft_mcp::control_auth::testing::TestTokenDir`
+  (dev-dependency feature `testing`) for the server's token, the client's lookup, `mcp`'s decision
+  (`TestTokenDir::reach_app`, with a free port as the default one) and the isolated child in
+  `tests/agent_native.rs`, whose `binary()` is always isolated; the gate's limits are short in tests. The window's
+  own binary is started with `--control` only on the two paths that end before the window (an invalid variable;
+  `--control-token` on a port the test holds, which shows the flag is taken before the variable is looked at),
+  each under a deadline that kills it if it goes on. Those runs pass through the folder migration, the log file
+  and the crash hook first, so `window_binary()` also runs a portable copy of the program with every settings,
+  data, AI and recovery folder inside the test's folder, as `tests/crash_log.rs` does. A channel that opens leads
+  to the window, so the binary's open channel is left to the pass in a window.
+
+`--automation-read-root DIR`/`--automation-write-root DIR`
 (repeatable, `--flag=DIR`) confine the files the commands open, save and export; a kind
 without a root grants none of that access and, with no flag at all, there is no confinement. With an app
-running, the flags go to the app. All three paths have tests in `tests/agent_native.rs`.
+running, the flags go to the app (`localmindmap --control PORT --automation-read-root DIR …`). All three paths
+have tests in `tests/agent_native.rs`. On Windows the release binary is a GUI-subsystem binary: `commands`/`run`
+must have their output redirected or come from an MCP client, which already pipes them; the same goes for the
+control channel's messages on stderr (a token that cannot be set up is not shown in a window).
 
 ## Upstream and the `C:\Dev\storytold` folder
 

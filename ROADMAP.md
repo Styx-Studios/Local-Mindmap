@@ -19,6 +19,10 @@ changed in each version.
 - **One recovered map per start.** When several windows crashed together, their recovery copies are offered one
   after the other until one is recovered; the others wait for the next start (one map per window).
 - **A very large map** is refused as a single PNG export (the image is capped at 64 million pixels).
+- **The control channel's token file can outlive the app.** The token the app generates for `--control` is
+  written to a file it removes when it closes; when the app is killed or crashes, the file stays until the next
+  run on the same port replaces it. A token that cannot be set up stops `--control` with a message on stderr,
+  which the Windows build (a GUI program) does not show.
 - **No reload of a file changed by another program.** A save notices the change and asks before writing over
   it, but the window neither shows the change when it happens nor reloads the file.
 

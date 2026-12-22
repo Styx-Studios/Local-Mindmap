@@ -69,7 +69,12 @@ the map is open: a change made by another program shows up only when you save, a
   language as the tie-break.
 - A command palette (`Ctrl+K`) with every menu command, the same commands on the command line
   (`localmindmap commands`, `localmindmap run --script job.json`), and an MCP server (`localmindmap mcp`) so
-  an AI agent can drive the app.
+  an AI agent can drive the app, headless or through a live channel to the window (`--control PORT`). The live
+  channel listens on loopback only and runs nothing for a connection that does not first send its token. When
+  the app generated its token (no `--control-token`, no `LOCALMINDMAP_CONTROL_TOKEN`),
+  `localmindmap mcp --connect PORT` reads it from the file the app wrote for that port, so the same user on the
+  same machine passes nothing by hand. A connection left idle for 10 minutes is closed; the bridge reconnects at
+  its next call ([AGENTS.md](AGENTS.md)).
 - Three theme modes (Automatic, Light, Dark) and an interface in English, Portuguese (Brazil), Spanish and
   Japanese; the language follows the system unless you pick one.
 - Opening a map by the file association, a path on the command line or a file dropped on the window; closing a
@@ -147,7 +152,8 @@ pieces are credited in [NOTICE](NOTICE) and [assets/ATTRIBUTION.md](assets/ATTRI
 | `apps/localmindmap` | the egui app: canvas, editing, menus, exports, the command line and the MCP server |
 
 Nothing below the app crate knows about egui; `cargo xtask layers` enforces the direction. The app and its
-four crates contain no `unsafe` code (the workspace denies it); the layers below, such as the window system
+four crates contain no `unsafe` code (the workspace denies it) but one line: at start the app takes the control
+channel's token variable out of its own environment, before any thread exists; the layers below, such as the window system
 and the GPU, do, as in any desktop app. TLS for the update check and the AI calls is rustls with RustCrypto;
 `cargo-deny` bans `ring` and `aws-lc` and OpenSSL is not in the lock file. No dependency comes from a git URL.
 
