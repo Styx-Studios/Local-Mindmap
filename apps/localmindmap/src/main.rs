@@ -7,7 +7,10 @@
 //! window. Their `--help` / `--version` output then has no console to go to; use a debug build or
 //! a terminal that captures the child's output.
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
-#![forbid(unsafe_code)]
+// `unsafe` is denied for the whole crate (the workspace's `unsafe_code = "deny"`); the one
+// exception is the `remove_var` at the top of `main`, allowed there alone. Not `forbid`: that would
+// not let even that one through.
+#![deny(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod ai;
@@ -44,6 +47,8 @@ mod ui_replace_tests;
 #[cfg(test)]
 mod ui_tests;
 
+use std::io::Write;
+
 use app::LocalApp;
 use suite_entry::APP;
 
@@ -76,7 +81,9 @@ one and checks for updates. Updates install from the GitHub releases of Styx-Stu
 SCRIPTS AND AI AGENTS:
   localmindmap commands [--search TEXT]     every command as JSON (the palette's ids)
   localmindmap mcp [--connect PORT] [--headless]   the MCP server on stdio; --connect drives a running
-                                         app (`localmindmap --control PORT`)
+                                         app (`localmindmap --control PORT [--control-token TOKEN]`),
+                                         whose channel answers only connections that send its token
+                                         (`localmindmap mcp --help` says where it comes from)
   localmindmap run --script job.json        headless steps, one JSON result per line
 ";
 
@@ -93,6 +100,23 @@ fn panic_if_asked() {
 }
 
 fn main() -> eframe::Result {
+    // The control token's variable leaves the environment first thing, in every mode, so no
+    // process the app starts (the system's opener behind a link, the updater's helper, the file
+    // picker) inherits it; its value goes on by hand: to the window's channel and to `mcp --connect`.
+    let token_variable = match automation::control::channel_name() {
+        Ok(name) => {
+            let value = std::env::var_os(name.env_var());
+            // SAFETY: this is the first statement of `main`, nothing has started a thread yet and no
+            // static of this program starts one, so no other thread reads or writes the environment.
+            #[allow(unsafe_code, reason = "the one environment write of the app, before any thread exists")]
+            unsafe {
+                std::env::remove_var(name.env_var());
+            }
+            value
+        }
+        // A constant name: never refused (the channel would then refuse to open, saying why).
+        Err(_) => None,
+    };
     let mut initial: Option<std::path::PathBuf> = None;
     let mut unknown: Vec<String> = Vec::new();
     // Agent-native: `mcp`, `run` e `commands` saem antes da janela; o `--control PORT` e as
@@ -107,7 +131,7 @@ fn main() -> eframe::Result {
             logger.stderr_only();
         }
     }
-    if let Some(code) = automation::cli::run(&args) {
+    if let Some(code) = automation::cli::run(&args, token_variable.clone()) {
         std::process::exit(code);
     }
     // Printing and leaving reads nothing and writes nothing: `packaging/linux/package.sh` runs
@@ -175,18 +199,6 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
-    // O canal de controle escuta em loopback antes da janela: porta ocupada falha aqui.
-    let control = match launch.control.map(automation::control::Control::start) {
-        None => None,
-        Some(Ok(control)) => {
-            eprintln!("{}: control channel on 127.0.0.1:{}", APP.id, control.port());
-            Some(control)
-        }
-        Some(Err(e)) => {
-            eprintln!("{}: {e}", APP.id);
-            std::process::exit(1);
-        }
-    };
     for arg in &launch.args {
         match arg.as_str() {
             other if other.starts_with('-') => unknown.push(other.to_string()),
@@ -202,6 +214,31 @@ fn main() -> eframe::Result {
         eprintln!("\n{HELP}");
         std::process::exit(2);
     }
+    // The control channel (agents, scripts). It listens on loopback before the window, so a taken
+    // port or a token that cannot be set up fails here and not in the middle of use; after the
+    // arguments, whose mistakes leave by `std::process::exit` and so must come before a token file
+    // exists. The token: `--control-token`, else the variable taken above, else a generated one
+    // written for the port. The `Control` lives in the app's state; its drop on the way out stops
+    // the channel and removes the token file (no `std::process::exit` follows).
+    let control = match launch.control.map(|port| automation::control::Control::start(port, launch.token, token_variable)) {
+        None => None,
+        Some(Ok(control)) => {
+            // Not `eprintln!` once the channel is open: it panics when the write fails, and a panic
+            // that does not unwind would leave the token file behind.
+            let mut err = std::io::stderr();
+            let _ = writeln!(err, "{}: control channel on 127.0.0.1:{}", APP.id, control.port());
+            // Where the token is, never the token itself.
+            let _ = match control.token_file() {
+                Some(file) => writeln!(err, "{}: control token in {}", APP.id, file.display()),
+                None => writeln!(err, "{}: control token chosen with --control-token or LOCALMINDMAP_CONTROL_TOKEN", APP.id),
+            };
+            Some(control)
+        }
+        Some(Err(e)) => {
+            eprintln!("{}: {e}", APP.id);
+            std::process::exit(1);
+        }
+    };
 
     // Who draws the window frame: this is the suite's one decision (the desktop on Windows, macOS
     // and X11; on Wayland, the compositor when it offers server-side decorations, the app on GNOME's

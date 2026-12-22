@@ -146,8 +146,7 @@ fn a_request_is_answered_over_loopback_after_the_token() {
     let (listed, made, inspected, refused) = with_window(&mut control, move || {
         let mut remote = Remote::connect_authenticated(&to, source).expect("the channel listens and takes the token");
         let listed = remote.call("command.list", json!({"filter": "export"})).expect("command.list");
-        let made =
-            remote.call("command.execute", json!({"command": "file.new", "params": {"title": "Plano", "root": "Central"}})).expect("new map");
+        let made = remote.call("command.execute", json!({"command": "file.new", "params": {"title": "Plano", "root": "Central"}})).expect("new map");
         let inspected = remote.call("command.execute", json!({"command": "doc.inspect"})).expect("inspect");
         // A method the app has not is an error, not a dropped connection.
         let refused = remote.call("nope.nothing", json!({})).expect_err("unknown method");

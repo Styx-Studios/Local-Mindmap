@@ -338,7 +338,8 @@ fn an_invalid_token_variable_stops_the_control_channel_before_the_window() {
     let tmp = TestTokenDir::new("bad-variable").expect("temp folder");
     let bad = "short-value";
     let port = free_port().to_string();
-    let output = exits_before_the_window(window_binary(&tmp).env("LOCALMINDMAP_CONTROL_TOKEN", bad).args(["--control", &port]), Duration::from_secs(20));
+    let output =
+        exits_before_the_window(window_binary(&tmp).env("LOCALMINDMAP_CONTROL_TOKEN", bad).args(["--control", &port]), Duration::from_secs(20));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("LOCALMINDMAP_CONTROL_TOKEN") && !stderr.contains(bad), "{stderr}");
