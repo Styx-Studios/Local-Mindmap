@@ -101,7 +101,7 @@ fn a_duplicated_root_uses_the_first_one_everywhere() {
 }
 
 /// The file the original app wrote, opened as it is: the fixture is a real `.tmind` saved by the
-/// Electron app (a neutral test map, from `C:\Dev\test-files\LocalMind\`), not a hand-made copy.
+/// Electron app (a neutral test map, from `C:\Dev\test-files\local-mind\originais\`), not a hand-made copy.
 #[test]
 fn a_real_file_from_the_original_app_opens_and_lays_out() {
     let map = map_io::load(&fixture("real-app.tmind")).expect("the real file opens");
