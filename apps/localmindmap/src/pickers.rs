@@ -21,6 +21,28 @@ pub enum Picked {
     File(PathBuf),
 }
 
+/// What the worker of a picker holds while it runs. However the worker ends, also by a panic, the picker is not open
+/// any more: a picker that stayed open would keep the next one, and an update, waiting for good.
+struct Showing {
+    open: Arc<AtomicBool>,
+    ctx: egui::Context,
+}
+
+impl Drop for Showing {
+    fn drop(&mut self) {
+        self.open.store(false, Ordering::SeqCst);
+        self.ctx.request_repaint(); // wakes the frame that consumes the answer
+    }
+}
+
+/// The worker's whole job: the dialog, and its answer in `done` before the picker counts as closed.
+fn answer(showing: Showing, done: &Mutex<Vec<Picked>>, dialog: impl FnOnce() -> Option<Picked>) {
+    if let Some(picked) = dialog() {
+        done.lock().unwrap_or_else(PoisonError::into_inner).push(picked);
+    }
+    drop(showing);
+}
+
 /// The picker in flight, plus the choices waiting for the frame that consumes them.
 #[derive(Default)]
 pub struct Pickers {
@@ -29,6 +51,9 @@ pub struct Pickers {
     /// The titles of the pickers a test build was asked for, oldest first.
     #[cfg(test)]
     asked: Mutex<Vec<String>>,
+    /// The picker a test build has open, in the place of the worker.
+    #[cfg(test)]
+    unanswered: Mutex<Option<Showing>>,
 }
 
 impl Pickers {
@@ -50,16 +75,16 @@ impl Pickers {
 
     /// Marks a picker open and hands `spawn` what its worker reports to. When the worker cannot
     /// start, nothing is open: the request counts as cancelled.
-    fn begin(&self, spawn: impl FnOnce(Arc<AtomicBool>, Arc<Mutex<Vec<Picked>>>) -> std::io::Result<()>) -> bool {
+    fn begin(&self, ctx: &egui::Context, spawn: impl FnOnce(Showing, Arc<Mutex<Vec<Picked>>>) -> std::io::Result<()>) -> bool {
         if self.busy() {
             return false;
         }
         self.showing.store(true, Ordering::SeqCst);
-        match spawn(self.showing.clone(), self.done.clone()) {
+        // A worker that does not start drops what it was given.
+        match spawn(Showing { open: self.showing.clone(), ctx: ctx.clone() }, self.done.clone()) {
             Ok(()) => true,
             Err(e) => {
                 log::warn!("the file picker could not start: {e}");
-                self.showing.store(false, Ordering::SeqCst);
                 false
             }
         }
@@ -89,27 +114,18 @@ impl Pickers {
     /// Runs `dialog` on a worker thread; its result is queued, and the frame that asked is woken up.
     #[cfg(not(test))]
     fn run(&self, ctx: &egui::Context, _title: &str, dialog: impl FnOnce() -> Option<Picked> + Send + 'static) -> bool {
-        let ctx = ctx.clone(); // an Arc inside: cheap; the thread needs 'static
-        self.begin(move |showing, done| {
-            std::thread::Builder::new()
-                .name("file-picker".into())
-                .spawn(move || {
-                    if let Some(picked) = dialog() {
-                        done.lock().unwrap_or_else(PoisonError::into_inner).push(picked);
-                    }
-                    showing.store(false, Ordering::SeqCst);
-                    ctx.request_repaint(); // wakes the frame that consumes the answer
-                })
-                .map(drop)
+        self.begin(ctx, move |showing, done| {
+            std::thread::Builder::new().name("file-picker".into()).spawn(move || answer(showing, &done, dialog)).map(drop)
         })
     }
 
     /// A test build records the request instead of showing a dialog; the picker is busy until the
     /// test answers it.
     #[cfg(test)]
-    fn run(&self, _ctx: &egui::Context, title: &str, dialog: impl FnOnce() -> Option<Picked> + Send + 'static) -> bool {
+    fn run(&self, ctx: &egui::Context, title: &str, dialog: impl FnOnce() -> Option<Picked> + Send + 'static) -> bool {
         drop(dialog);
-        self.begin(|_, _| {
+        self.begin(ctx, |showing, _| {
+            *self.unanswered.lock().unwrap_or_else(PoisonError::into_inner) = Some(showing);
             self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(title.to_string());
             Ok(())
         })
@@ -133,7 +149,7 @@ impl Pickers {
         if let Some(path) = path {
             self.done.lock().unwrap_or_else(PoisonError::into_inner).push(Picked::File(path));
         }
-        self.showing.store(false, Ordering::SeqCst);
+        self.unanswered.lock().unwrap_or_else(PoisonError::into_inner).take();
     }
 
     /// The choices ready so far; the frame that asks clears the queue.
@@ -150,10 +166,27 @@ mod tests {
     /// request that failed counts as cancelled.
     #[test]
     fn a_picker_whose_thread_cannot_start_is_not_open() {
-        let pickers = Pickers::default();
-        assert!(!pickers.begin(|_, _| Err(std::io::Error::other("no thread"))));
+        let (pickers, ctx) = (Pickers::default(), egui::Context::default());
+        assert!(!pickers.begin(&ctx, |_, _| Err(std::io::Error::other("no thread"))));
         assert!(!pickers.open() && !pickers.busy(), "a picker that never started still counts as open");
-        assert!(pickers.begin(|_, _| Ok(())), "the next picker cannot start");
+        let mut worker = None;
+        assert!(pickers.begin(&ctx, |showing, _| Ok(worker = Some(showing))), "the next picker cannot start");
         assert!(pickers.open());
+        drop(worker);
+        assert!(!pickers.open());
+    }
+
+    /// A dialog that panics in its thread leaves no picker open either, and the frame is woken up to see it.
+    #[test]
+    fn a_picker_whose_thread_panics_is_not_open() {
+        let (pickers, ctx) = (Pickers::default(), egui::Context::default());
+        let mut worker = None;
+        let started = pickers.begin(&ctx, |showing, done| {
+            worker = Some(std::thread::Builder::new().spawn(move || answer(showing, &done, || panic!("the dialog broke")))?);
+            Ok(())
+        });
+        assert!(started);
+        assert!(worker.expect("a thread").join().is_err(), "it did not panic");
+        assert!(!pickers.busy(), "the picker is open for good");
     }
 }
