@@ -56,8 +56,8 @@ changing anything:** the rules below are the summary, not the whole.
   `max_width=150`/`use_small_heuristics="Max"` lives there); without it CI's rustfmt reformats the whole crate
   in the wrong style and the damage spreads to every app of the suite.
 - **Never-crash:** no `unwrap`/`expect`/`panic!`/`unreachable!`/`todo!` outside tests (clippy
-  blocks them), `unsafe` denied (the one exception is the `remove_var` of the control token's variable at the
-  top of `main`, which `#[allow]`s it there alone). Every input (path, file, argument) is hostile until proven
+  blocks them), `unsafe` denied (the one exception is the `remove_var` of the control token's variable near the
+  top of `main`, which `#[allow]`s it there alone; a test counts them). Every input (path, file, argument) is hostile until proven
   otherwise.
 - **The map belongs to the user:** no field lost in the `.tmind` round-trip, no field added that the file
   did not have (`updatedAt` aside, which an edit stamps), no non-atomic write, and no save over a file another
@@ -66,6 +66,49 @@ changing anything:** the rules below are the summary, not the whole.
   `.tmind` bytes a save writes are fixed by `crates/model/tests/file_format.rs` (`tests/saved/`). Recovery copies live in the app's folder, never next to or over the user's file; tests point
   them at a temp dir (`attach_recovery_for_test` or `LOCALMINDMAP_RECOVERY_DIR`), never at the real folder. Proprietary format? Only `.tmind`, which is open and existed before this app.
 - **Disk:** on the maintainer's workstation the `target/` policy of `dev-notes` (`MEMORY.md` §4) applies; elsewhere, `cargo clean` when done.
+
+## What a change must not break
+- **The first statement of `main`** is `let opengl = craft_platform::graphics::answer_opengl_probe();`, and nothing
+  goes before it: to try the OpenGL driver, the app starts a copy of itself, and that copy runs whatever comes first.
+  `main_answers_the_opengl_probe_first` refuses anything else there, and `tests/opengl_probe_copy.rs` (Windows) runs
+  the program as that copy.
+- **The window opens through `craft_platform::graphics::Launch`** (`opening()`), never `eframe::run_native`: backends,
+  second start, translated message and a non-zero exit code when nothing opens, and `graphics.log` beside the other
+  logs. `creator()` owns the settings, the map to open, the recovery folder, the control channel and the roots:
+  `Launch` runs it once at most, and drops it, with the channel and its token file, when no window opens.
+- **Nothing makes a folder of the new name before `system::migrate_old_names()`**, which runs once per process, after
+  the paths that only print or serve (`mcp`, `run`, `commands`, `--version`, `--help`: they migrate nothing). When the
+  move fails, `legacy::settings_dir()` keeps this run in the old-named folder and the next start tries again: whoever
+  needs the settings folder asks it, not `system::config_dir()`. `graphics.log` is not written in such a run.
+- **The tests stay out of the system of whoever runs them.** The folders, the keychain, the updater and the saved AI
+  connection are reached in `src/system/real.rs`, which the test program does not compile; the tests get
+  `src/system/double.rs`. `src/system_tests.rs` refuses a way to the system anywhere else, and a test that starts a
+  program, opens the real channel or makes a temporary folder outside `src/scratch.rs` (whose folders go with the
+  test, also when it fails). A new way to the system goes into both files.
+- **Command line:** `src/automation/launch.rs` (the window) and `src/automation/cli.rs` (`mcp`, `run`, `commands`).
+  Arguments are `OsString`: a file name need not be text. What begins with `-` is an option until `--`; one the app
+  does not have is exit code 2 and no window (a single `-` first looks for a file of that name in the current folder),
+  as is a second path. An unknown option is told by `control_auth::option_name`, and a stray argument, a port, a token
+  or `--params` without repeating it: it may be the control token.
+- **What an update would cut** goes into `LocalApp::work_in_progress`, with a test in `src/ui_shell_tests.rs`: the
+  updater closes the app without asking, so its card is drawn by `update_step` with `show_if`. Today: unsaved
+  changes, text still in a card or a note, a question on the screen, a file dialog, an answer of the AI, a reply of
+  the control channel (10 seconds at most).
+- **Text still in a field** is asked of the editor: `is_unsaved()` (not `doc.dirty`) before closing or replacing the
+  map, `settle_drafts()` before writing or exporting it, `map_with_drafts()` for a copy that leaves the fields alone.
+- **The end of a Windows session** (`before_the_session_ends`): the recovery copy is written on `Query` and again on
+  `Ending`, with the text still in a field, and stays for the next start; never the `.tmind`. No dialog, no wait on a
+  thread, no panic, and nothing on the screen changes, since the session may not end (`Cancelled`).
+- **Keyboard:** what is in front has it. `LocalApp::covered` (a modal, by egui's `top_modal_layer()`, a question, the
+  Settings or the About) stops the file keys, the palette's `Ctrl+K`, the dropped files and, through
+  `Editor::keys_suspended`, every key of the map, of the card's field and of the card menu. A new shortcut goes after
+  that check and into `src/ui_shell_tests.rs`.
+- **`prefs.json`** is written by `prefs::Store`: only what changed in this window, over what the file has now, under
+  `prefs.lock`. What this version does not know in the file (a field, a theme, a language) stays there until that
+  choice is changed, and a file that is not JSON is copied to `prefs.unreadable.json` first. A failed save is told
+  once, stays pending and is tried by the next one and at the end of the session.
+- **A file another program holds for a moment** (an antivirus, an indexer) is waited for by `localmindmap_io::held`
+  (half a second at most, Windows only): the rename of a save, and the recovery folder's renames and deletions.
 
 ## Structure
 - `apps/localmindmap` — the app: `main.rs` (args, icon, window), `app.rs` (menus, toolbar, About with
@@ -89,7 +132,7 @@ changing anything:** the rules below are the summary, not the whole.
   both, and the settings and data folders outside it by their variable; the agent commands log to
   standard error only; `RUST_LOG` overrides the levels), `export.rs`
   (Markdown/HTML/SVG), `png.rs` (the PNG through epaint's tessellation), `theme.rs` (the 7 themes, with the
-  craft light one), `doc.rs` (the open map and the file), `prefs.rs` (language and theme), `legacy.rs` (the
+  craft light one), `doc.rs` (the open map and the file), `prefs.rs` (language, theme and the update check at start), `legacy.rs` (the
   "Local Mind" names: prefs/data/cache/portable folders and keyring keys that the migration
   brings over once, without overwriting or deleting; and the new env vars with fallback to the old ones), `i18n.rs`,
   `pickers.rs`, `fonts.rs`, `suite_entry.rs`, `build.rs`
@@ -159,20 +202,21 @@ refused before connecting). The channel is authenticated with the suite's `craft
   it) or `$XDG_RUNTIME_DIR/localmindmap` / `~/.cache/localmindmap` elsewhere (0600 in a 0700 folder). The channel
   name is `localmindmap` (`control::CHANNEL`). When no token can be set up (an invalid variable, no user folder, a
   folder that is a link) the app does not start, as with a taken port; the reason goes to stderr.
-- **The variable never reaches a child.** `main` takes `LOCALMINDMAP_CONTROL_TOKEN` out of its own environment as
-  its first statement, in every mode (`var_os` and `remove_var`, before any thread exists; the crate denies
+- **The variable never reaches a child.** `main` takes `LOCALMINDMAP_CONTROL_TOKEN` out of its own environment right
+  after the OpenGL probe, in every mode (`var_os` and `remove_var`, before any thread exists; the crate denies
   `unsafe` and allows it on that block alone), and hands the value over: to the window's channel
   (`ServerToken::establish_with_variable`) and to `mcp` (`reach_app_with_variable`). The app starts no process
   of its own (`std::process::Command` is not used outside tests); the system's opener behind a link
   (`ctx.open_url`), the updater's helper and the file picker never inherit the variable. An invalid value is an
-  error only where the suite's lib says so: with `--control` and no `--control-token`, and in `mcp` (with or
-  without `--connect`, but not with `--headless` or a root flag, which never look for the app). On Linux the
+  error only where the suite's lib says so: with `--control` and no `--control-token`, and in `mcp` when it looks
+  for an app and no token flag was given (`--headless`, the root flags and the token flags never read it). On Linux the
   process's initial environment stays readable in `/proc/PID/environ` by the same user.
 - **The file's life.** The `Control` (in `LocalApp::control`) owns the `ServerToken` and the gate's `AcceptLoop`;
-  the main thread drops it when the window closes, which stops the channel and removes the file. Nothing removes
-  it when the process is killed, the session ends under it, or a panic does not unwind to the app's state: the
+  the main thread drops it when the window closes, which removes the file and then closes the port (in that order,
+  so another start on the port cannot lose the file it has just written). When no window opens, `Launch` drops what
+  would have made the app, and the file goes too. Nothing removes it when the process is killed, the session ends under it, or a panic does not unwind to the app's state: the
   file then stays until the next run on the same port replaces it (or, with a chosen token, removes it). The
-  window's argument mistakes (`std::process::exit(2)`) are checked before the channel opens, and nothing calls
+  window's argument mistakes (exit code 2) are checked before the channel opens, and nothing calls
   `std::process::exit` after it; an exit path added there must drop the `Control` first.
 - **Idle connections.** An authenticated connection that sends nothing for 600 s is closed by the app without a
   word; `Remote` (the `mcp` bridge) notices and reconnects, with the token, at its next call.
@@ -199,9 +243,9 @@ refused before connecting). The channel is authenticated with the suite's `craft
   own binary is started with `--control` only on the two paths that end before the window (an invalid variable;
   a port the test holds, where the app stops before any token is set up and prints nothing of the variable),
   each under a deadline that kills it if it goes on. Those runs pass through the folder migration, the log file
-  and the crash hook first, so `window_binary()` also runs a portable copy of the program with every settings,
-  data, AI and recovery folder inside the test's folder, as `tests/crash_log.rs` does. A channel that opens leads
-  to the window, so the binary's open channel is left to the pass in a window.
+  and the crash hook first, which is why `binary()` has every settings, data, AI and recovery folder inside the
+  test's folder. A test never starts it with a file or an option it does not have: the parser is tested as a
+  function. A channel that opens leads to the window, so the binary's open channel is left to the pass in a window.
 
 `--automation-read-root DIR`/`--automation-write-root DIR`
 (repeatable, `--flag=DIR`) confine the files the commands open, save and export; a kind

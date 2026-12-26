@@ -37,7 +37,8 @@ written: letter case on Windows, a relative path) is refused unless it says `ove
 map's own file is refused. A map recovered from a
 copy that did not keep what its file held asks the same question, saying that the app cannot tell whether the
 file changed. A file that was deleted or moved away is written again, and the app says so. Text typed in a card
-and not confirmed yet is part of what a save writes. A map picked in the Open dialog after the map was
+or a note and not confirmed yet is part of what a save writes, and counts as an unsaved change when the map is
+closed or replaced. A map picked in the Open dialog after the map was
 edited asks about those edits first, as a dropped file does. The app does not watch the file while
 the map is open: a change made by another program shows up only when you save, and there is no reload.
 
@@ -78,22 +79,27 @@ the map is open: a change made by another program shows up only when you save, a
 - Three theme modes (Automatic, Light, Dark) and an interface in English, Portuguese (Brazil), Spanish and
   Japanese; the language follows the system unless you pick one.
 - Opening a map by the file association, a path on the command line or a file dropped on the window; closing a
-  window with unsaved changes asks to save first.
+  window with unsaved changes asks to save first. `localmindmap --help` lists the options; one it does not have,
+  or a second path, is an error, and no window opens. A file whose name begins with a `-`, or is that of a command
+  (`mcp`, `run`, `commands`), needs `--` or `./` before it: `localmindmap -- run`.
 - Crash recovery: while a map has unsaved changes, the app keeps a copy of it in its own folder
   (`%APPDATA%\Local Mindmap\recovery` on Windows, `~/.config/Local Mindmap/recovery` on Linux), never next to
   your file or over it. The first change is copied at once, later ones at most every 30 seconds. If the app
   closes unexpectedly, the next start offers the map back (Recover opens it unsaved, with its original file, so
   `Ctrl+S` saves where it was; Discard deletes the copy; `Esc` asks again at the next start). Saving, "Don't
   save" and a normal close remove the copy. The copies of another window that is still running are left alone.
+  When Windows signs out, shuts down or restarts, the copy is brought up to date at once, with what is still being
+  typed in a card or a note, and the next start offers it; your file is not written.
   A copy that cannot be read is reported and kept beside the others as `*.recovery.unreadable` (with a number
   after it when an earlier one holds that name), never deleted or replaced.
 - A crash leaves a record (time, version, the error and a backtrace) in `crash.log`, in the `logs` folder next to
   `recovery`. `localmindmap.log`, in the same folder, keeps the warnings and errors (a recovery copy that could
-  not be written, preferences that could not be read) and the app's and the updater's informational lines. No
-  text of your maps goes into either file. In folder paths your home folder is written as `~`, and the
+  not be written, preferences that could not be read) and the app's and the updater's informational lines, and
+  `graphics.log` how the last start found something to draw the window with. No
+  text of your maps goes into any of them. In folder paths your home folder is written as `~`, and the
   settings and data folders, when they live elsewhere, by their variable (`%APPDATA%`, `%LOCALAPPDATA%`); a
   path outside those, such as a map on another drive, may appear in full. Only the usual spelling of these
-  folders is shortened: Windows' abbreviated form of a long name (such as `RUNNER~1`) appears as it is. Both stay on your computer; attach them to an issue if you report a problem.
+  folders is shortened: Windows' abbreviated form of a long name (such as `RUNNER~1`) appears as it is. They stay on your computer; attach them to an issue if you report a problem.
 
 ### Keyboard only and screen readers
 
@@ -111,7 +117,9 @@ What is weak or missing is in the [roadmap](ROADMAP.md).
 
 - Your maps never leave the computer.
 - On start the app asks GitHub whether a newer version exists, and installs it only if you accept (Help →
-  Check for Updates asks again); Settings → "Check for updates at startup" turns the start-up check off.
+  Check for Updates asks again); Settings → "Check for updates at startup" turns the start-up check off. An
+  update closes the app only when there is nothing to lose: with unsaved changes, a question or a file dialog
+  open, or an answer of the AI or to an agent on its way, it asks you to finish first.
 - AI does nothing until you add a connection: a provider preset (Google Gemini, OpenAI, Groq, OpenRouter,
   OpenCode Zen or Go) with your key, which the operating system's keychain holds, or any OpenAI-compatible
   base URL, which is how a local server such as Ollama or llama.cpp fits in (a base URL on this computer needs
@@ -120,8 +128,10 @@ What is weak or missing is in the [roadmap](ROADMAP.md).
 
 ## Download
 
-Windows (x64): `.msi` installer or portable `.zip`. Linux (x86_64): `.AppImage`, `.deb`, `.rpm`, Arch
-`.pkg.tar.zst` or `.tar.gz`. All in
+Windows: `.msi` installer or portable `.zip`. It needs Windows 10 version 1709 or later, 64-bit. Without a
+graphics card that DirectX 12 or OpenGL can use, the window is drawn by the CPU; when nothing can draw it, a
+message says what was tried and where the details are (`graphics.log`, in `%APPDATA%\Local Mindmap\logs`).
+Linux (x86_64): `.AppImage`, `.deb`, `.rpm`, Arch `.pkg.tar.zst` or `.tar.gz`. All in
 [Releases](https://github.com/Styx-Studios/Local-Mindmap/releases/latest). macOS is not published.
 
 Each release has a `SHA256SUMS.txt` with the SHA-256 of every file. To check a download, compare
@@ -153,7 +163,7 @@ pieces are credited in [NOTICE](NOTICE) and [assets/ATTRIBUTION.md](assets/ATTRI
 
 Nothing below the app crate knows about egui; `cargo xtask layers` enforces the direction. The app and its
 four crates contain no `unsafe` code (the workspace denies it) but one line: at start the app takes the control
-channel's token variable out of its own environment, before any thread exists; the layers below, such as the window system
+channel's token variable out of its own environment, while it has a single thread; the layers below, such as the window system
 and the GPU, do, as in any desktop app. TLS for the update check and the AI calls is rustls with RustCrypto;
 `cargo-deny` bans `ring` and `aws-lc` and OpenSSL is not in the lock file. No dependency comes from a git URL.
 

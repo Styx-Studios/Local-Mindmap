@@ -21,8 +21,12 @@ changed in each version.
 - **A very large map** is refused as a single PNG export (the image is capped at 64 million pixels).
 - **The control channel's token file can outlive the app.** The token the app generates for `--control` is
   written to a file it removes when it closes; when the app is killed or crashes, the file stays until the next
-  run on the same port replaces it. A token that cannot be set up stops `--control` with a message on stderr,
-  which the Windows build (a GUI program) does not show.
+  run on the same port replaces it. A token that cannot be set up, an option the app does not have or a second
+  path stops the start with a message on stderr, which the Windows build (a GUI program) does not show.
+- **An update waits for work in progress.** Unsaved changes, a question or a file dialog that is open, an answer of
+  the AI and a reply to an agent (10 seconds at most) keep it from closing the app. A question typed in the chat and
+  not sent, or a topic in the Generate dialog, does not, and is lost with the window, as when it is closed.
+- **`run`, `commands` and `mcp` take only arguments that are valid text.** The window opens a file whose name is not.
 - **No reload of a file changed by another program.** A save notices the change and asks before writing over
   it, but the window neither shows the change when it happens nor reloads the file.
 
