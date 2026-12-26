@@ -104,21 +104,24 @@ changing anything:** the rules below are the summary, not the whole.
   thread, no panic, and nothing on the screen changes, since the session may not end (`Cancelled`). Windows gives
   about 5 seconds for everything together, and the waits for a file that another program holds add up to 2 seconds at
   most: in each phase, half a second to replace the copy and, only when that fails, half a second to delete the
-  temporary file. A choice of the settings that is still pending gets one try in the whole session end, with no wait
-  and no message.
+  temporary file. The disk's own time (`sync_all` of the copy and of the settings) comes on top, and nothing limits it.
+  A choice of the settings that is still pending gets one try in the whole session end, with no wait and no message.
 - **Keyboard:** what is in front has it. `LocalApp::covered` (a modal, by egui's `top_modal_layer()`, a question, the
   Settings or the About) stops the file keys, the palette's `Ctrl+K` and the dropped files; `Editor::in_front` tells the
   editor the same, and no key is the map's then. A card's field and the card menu lose their Enter and Esc only to a
   modal, a question or the palette: beside the Settings and the About, which are not modal, they keep them. A field
-  whose keyboard a modal takes is neither confirmed nor given up, and gets it back when the modal goes. A new shortcut
+  whose keyboard a modal takes is neither confirmed nor given up, and gets it back when the modal goes; the repeats of
+  an Enter or an Esc that is held down are not the field's. A new shortcut
   goes after the check of `covered` and into `src/ui_shell_tests.rs`.
 - **`prefs.json`** is written by `prefs::Store`: only what changed in this window, over what the file has now, under
   `prefs.lock`. What this version does not know in the file (a field, a theme, a language) stays there until that
-  choice is changed, and a file that is not JSON is copied to `prefs.unreadable.json` first. The new file is synced to
-  the disk before it takes the place of the old one. A failed save is told once, stays pending and is tried by the next
+  choice is changed, and a file that is not JSON is copied to `prefs.unreadable.json` first. A failed save is told once, stays pending and is tried by the next
   one and at the end of the session.
+- **A new file is on the disk before it takes the place of the old one** (`localmindmap_io::sync`, then the rename):
+  the `.tmind`, the exports, `prefs.json` and the recovery copy. A power cut leaves the old file or the new one, never
+  an empty one. A file system that has no sync does not stop a save or the settings.
 - **A file another program holds for a moment** (an antivirus, an indexer) is waited for by `localmindmap_io::held`
-  (half a second at most, Windows only): the rename of a save, the reading of `prefs.json`, and the recovery folder's
+  (half a second at most, Windows only): the rename of a save (and the deletion of its temporary file when that fails), the reading of `prefs.json`, and the recovery folder's
   reads, renames and deletions.
 
 ## Structure

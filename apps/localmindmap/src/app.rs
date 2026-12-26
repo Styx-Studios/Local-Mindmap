@@ -1086,9 +1086,10 @@ impl LocalApp {
     /// the recovery copy, which the next start offers; the map's own file is not written, nothing is asked and nothing
     /// waits. The fields stay as they are: the person may go on typing if the session does.
     ///
-    /// Windows gives about 5 seconds for all of it together, then kills the process. What this may wait for: a copy
-    /// that another program holds, half a second to replace it and, when that fails, half a second to delete the
-    /// temporary file, in each of the two phases (2 seconds at the very most). The settings wait for nothing.
+    /// Windows gives about 5 seconds for all of it together, then kills the process. The waits for a copy that another
+    /// program holds add up to 2 seconds at most: in each of the two phases, half a second to replace it and, when that
+    /// fails, half a second to delete the temporary file. The settings wait for nobody. The disk's own time comes on
+    /// top and has no limit here: the copy and the settings are synced to it before they take their places.
     pub(crate) fn before_the_session_ends(&mut self, phase: eframe::SessionEndPhase) {
         self.session_ending = phase != eframe::SessionEndPhase::Cancelled;
         if !self.session_ending {
