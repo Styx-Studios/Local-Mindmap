@@ -16,7 +16,7 @@
 //! all of them is written whole. No message of
 //! the app quotes the text of a map. On Unix the folder and the file are readable by their owner only.
 //!
-//! Levels: `info` for the app's own crates and the updater, `warn` for everything else (wgpu and naga
+//! Levels: `info` for the app's own crates, the updater and how the window's graphics started, `warn` for everything else (wgpu and naga
 //! are chatty). `RUST_LOG` replaces that with env_logger-style directives (`debug`,
 //! `warn,localmindmap=debug`); a directive ending in `*` matches every target that starts with it.
 //!
@@ -40,7 +40,7 @@ pub const MAX_BYTES: u64 = 1024 * 1024;
 /// Records kept in memory until the log file is attached.
 pub const MAX_PENDING: usize = 256;
 /// The filter when `RUST_LOG` is unset or empty.
-pub const DEFAULT_FILTER: &str = "warn,localmindmap*=info,craft_update=info";
+pub const DEFAULT_FILTER: &str = "warn,localmindmap*=info,craft_update=info,craft_platform=info";
 
 /// Per-target levels parsed from env_logger-style directives.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -544,6 +544,8 @@ mod tests {
         assert_eq!(f.level_for("localmindmap::recovery::store"), LevelFilter::Info);
         assert_eq!(f.level_for("localmindmap_io"), LevelFilter::Info);
         assert_eq!(f.level_for("craft_update::check"), LevelFilter::Info);
+        // How the video start went is written by the crate that draws the window.
+        assert_eq!(f.level_for("craft_platform::graphics::launch"), LevelFilter::Info);
         assert_eq!(f.level_for("wgpu_core::device"), LevelFilter::Warn);
         assert_eq!(f.max(), LevelFilter::Info);
         let custom = Filter::parse("error,localmindmap=debug,bogus=loud");

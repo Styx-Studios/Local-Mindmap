@@ -194,6 +194,7 @@ impl Editor {
         self.editing = None;
         self.menu = None;
         self.note = None;
+        self.move_to = None;
         self.history.clear();
         self.resizing = false;
     }
@@ -342,17 +343,69 @@ impl Editor {
 
     /// Ends the inline edit, writing the draft. An empty text is not a rename: it reverts.
     pub fn commit_edit(&mut self) {
-        let Some(editing) = self.editing.take() else { return };
-        let trimmed = editing.draft.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let changed = self.doc.map.node(&editing.node).is_some_and(|node| node.text != trimmed);
-        if changed {
-            let node = editing.node;
-            let text = trimmed.to_string();
+        let typed = self.typed_text();
+        self.editing = None;
+        if let Some((node, text)) = typed {
             self.edit(|map| map.set_text(&node, &text));
         }
+    }
+
+    // ---- what is typed in a field and not in the map yet ---------------------------------------
+
+    /// The card being renamed and the text its field has, when that would change the map.
+    fn typed_text(&self) -> Option<(String, String)> {
+        let editing = self.editing.as_ref()?;
+        let text = editing.draft.trim();
+        let changed = !text.is_empty() && self.doc.map.node(&editing.node)?.text.trim() != text;
+        changed.then(|| (editing.node.clone(), text.to_owned()))
+    }
+
+    /// The card whose note is open and what the note window has, when that would change the map. A blank note is none.
+    fn typed_note(&self) -> Option<(String, Option<String>)> {
+        fn written(note: &str) -> Option<&str> {
+            Some(note).filter(|note| !note.trim().is_empty())
+        }
+        let note = self.note.as_ref()?;
+        let before = self.doc.map.node(&note.node)?.note.as_deref().and_then(written);
+        let typed = written(&note.draft);
+        (typed != before).then(|| (note.node.clone(), typed.map(str::to_owned)))
+    }
+
+    /// Whether a card or a note has something typed that is not in the map yet.
+    pub fn has_typed_draft(&self) -> bool {
+        self.typed_text().is_some() || self.typed_note().is_some()
+    }
+
+    /// Whether closing or replacing the map now would lose something of the person's.
+    pub fn is_unsaved(&self) -> bool {
+        self.doc.dirty || self.has_typed_draft()
+    }
+
+    /// A copy of the map with what is typed in the fields in its place. The map, its history and the fields stay as
+    /// they are: the person may go on typing, or give it up with Esc.
+    pub fn map_with_drafts(&self) -> MindMap {
+        let mut map = self.doc.map.clone();
+        if let Some((node, text)) = self.typed_text() {
+            map.set_text(&node, &text);
+        }
+        if let Some((node, note)) = self.typed_note() {
+            map.set_note(&node, note);
+        }
+        map
+    }
+
+    /// Puts in the map what is typed in the fields, before it is written to a file. The card's field closes, as with
+    /// Enter; the note window stays open, on a note that is in the map.
+    pub fn settle_drafts(&mut self) {
+        self.commit_edit();
+        if let Some((node, note)) = self.typed_note() {
+            self.set_note(&node, note);
+        }
+    }
+
+    /// Whether a window of the editor or of the AI is open over the map: the keys are for it.
+    pub fn window_open(&self) -> bool {
+        self.note.is_some() || self.move_to.is_some() || self.help_open || self.ai.window_open()
     }
 
     pub fn cancel_edit(&mut self) {
@@ -594,6 +647,8 @@ impl Editor {
     /// Escape: the map commands must not see the key that closed the field.
     fn inline_editor(&mut self, ctx: &Context, keys: KeysThisFrame) -> bool {
         let Some(mut editing) = self.editing.take() else { return false };
+        // Under a card or a dialog of the window the Enter and the Esc are not the field's.
+        let keys = if self.keys_suspended { KeysThisFrame::default() } else { keys };
         editing.track_ime(ctx);
         let Some(node) = self.doc.map.node(&editing.node) else { return true };
         let layout = layout_tree(&self.doc.map.nodes);
@@ -718,13 +773,10 @@ impl Editor {
     fn keyboard(&mut self, ctx: &Context) {
         // A dialog of the editor's own is up: the map behind it takes no key. So is a menu of
         // the bar (a popup, drawn over the map): the menu has the keys while it is open.
-        if self.editing.is_some() || self.menu.is_some() || self.note.is_some() || self.move_to.is_some() || self.help_open {
+        if self.editing.is_some() || self.menu.is_some() || self.window_open() {
             return;
         }
         if egui::Popup::is_any_open(ctx) {
-            return;
-        }
-        if self.ai.settings_open || self.ai.generate_topic.is_some() || self.ai.rewrite.is_some() {
             return;
         }
         // Whatever else has the keyboard is not the map: a text field (the chat composer, the
@@ -918,7 +970,8 @@ impl Editor {
         // A click anywhere else, or Escape, closes the menu (a menu that stays open hides the map).
         let rect = area.response.rect;
         let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)));
-        if outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        let escape = !self.keys_suspended && ctx.input(|i| i.key_pressed(Key::Escape));
+        if outside || escape {
             self.menu = None;
         }
 

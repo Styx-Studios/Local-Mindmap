@@ -198,3 +198,15 @@
 	{name} is on disk, and this window cannot tell whether another program changed it since the recovered copy was taken. Saving here could replace those changes.	{name} está no disco, e esta janela não tem como saber se outro programa o alterou depois que a cópia recuperada foi feita. Salvar aqui poderia substituir essas alterações.
 	A file dialog is already open. Finish it, then choose again.	Já há uma janela de arquivo aberta. Termine nela e escolha de novo.
 	The map you picked to open is waiting for this answer. Choose Overwrite or Cancel first.	O mapa que você escolheu abrir espera esta resposta. Escolha Sobrescrever ou Cancelar primeiro.
+	{app} could not start	O {app} não abriu
+	{app} did not open: none of the graphics drivers of this computer could draw its window.	O {app} não abriu: nenhum driver de vídeo deste computador conseguiu desenhar a janela.
+	{app} did not open: the chosen graphics could not draw its window.	O {app} não abriu: os gráficos escolhidos não conseguiram desenhar a janela.
+	What was tried:	O que foi tentado:
+	Updating the video driver, from the maker of the graphics card or through Windows Update, usually solves this.	Atualizar o driver de vídeo, pelo fabricante da placa ou pelo Windows Update, costuma resolver.
+	Updating the system usually solves this: the video driver comes with it.	Atualizar o sistema costuma resolver: o driver de vídeo vem junto com ele.
+	To choose the graphics by hand, set the environment variable WGPU_BACKEND to one of {backends} and open {app} again.	Para escolher os gráficos à mão, defina a variável de ambiente WGPU_BACKEND com um destes valores: {backends}. Depois abra o {app} de novo.
+	The environment variable WGPU_BACKEND chose these graphics, so nothing else was tried. Remove it and open {app} again.	A variável de ambiente WGPU_BACKEND escolheu estes gráficos, então nada mais foi tentado. Remova-a e abra o {app} de novo.
+	The details are in this file:	Os detalhes estão neste arquivo:
+	the settings could not be saved: {error}	não foi possível salvar as configurações: {error}
+	another window is writing the settings	outra janela está gravando as configurações
+	there is no folder for settings	não há uma pasta para as configurações

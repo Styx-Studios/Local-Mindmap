@@ -195,3 +195,178 @@ fn an_unreadable_copy_is_reported_and_kept() {
     assert!(root.join("1-dead.recovery.unreadable").exists(), "the bytes are kept");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// ---- the end of a Windows session ---------------------------------------------------------------
+
+use eframe::SessionEndPhase::{Cancelled, Ending, Query};
+
+/// A window with its map in a file and its copies in `root`.
+fn window_with_a_file(root: &Path) -> (LocalApp, PathBuf) {
+    let file = crate::scratch::folder("session").join("map.tmind");
+    let mut window = app(None);
+    window.editor_mut().doc.save(&file).expect("the map's file");
+    window.attach_recovery_for_test(root.to_path_buf());
+    (window, file)
+}
+
+fn root_id(window: &LocalApp) -> String {
+    window.editor.doc.root_id().expect("a root")
+}
+
+/// The map the next start opens with "Recover", read through the question itself; `None` when nothing is offered.
+fn recovered(root: &Path) -> Option<localmindmap_model::MindMap> {
+    let mut next = app(None);
+    next.attach_recovery_for_test(root.to_path_buf());
+    let mut h = harness(next);
+    h.query_by_label("Recover")?.click();
+    h.run_steps(3);
+    assert!(h.state().editor.doc.dirty, "a recovered map is unsaved");
+    Some(h.state().editor.doc.map.clone())
+}
+
+/// The process goes right after `Ending`, with or without the normal exit: the copy stays, and the map's file is as it
+/// was.
+#[test]
+fn the_end_of_the_session_keeps_the_unsaved_map_for_the_next_start() {
+    for (phases, exits) in [(&[Query, Ending][..], true), (&[Query, Ending], false), (&[Ending], true), (&[Query, Query, Ending, Ending], true)] {
+        let root = scratch("session-end");
+        let (mut window, file) = window_with_a_file(&root);
+        let on_disk = std::fs::read(&file).expect("the file");
+        let id = root_id(&window);
+        window.editor_mut().add_child(&id);
+        window.editor_mut().cancel_edit();
+        let unsaved = window.editor.doc.map.clone();
+        for phase in phases {
+            window.before_the_session_ends(*phase);
+        }
+        if exits {
+            window.shutdown_recovery();
+        }
+        drop(window);
+        assert_eq!(std::fs::read(&file).expect("the file"), on_disk, "{phases:?}: the map's file was written");
+        assert_eq!(recovered(&root), Some(unsaved), "{phases:?} {exits}");
+    }
+}
+
+/// What is typed in a card or a note and not confirmed goes in the copy, over a clean map too; the window stays as it
+/// is, in case the session does not end.
+#[test]
+fn the_end_of_the_session_keeps_what_is_still_in_a_field() {
+    for dirty in [false, true] {
+        let root = scratch("session-draft");
+        let (mut window, file) = window_with_a_file(&root);
+        let on_disk = std::fs::read(&file).expect("the file");
+        let id = root_id(&window);
+        if dirty {
+            window.editor_mut().add_child(&id);
+        }
+        window.editor_mut().begin_edit(&id);
+        window.editor_mut().editing.as_mut().expect("the field").draft = "typed in the card".into();
+        window.editor_mut().open_note(&id);
+        window.editor_mut().note.as_mut().expect("the note").draft = "typed in the note".into();
+        let (map, can_undo) = (window.editor.doc.map.clone(), window.editor.can_undo());
+
+        window.before_the_session_ends(Query);
+        let editor = &window.editor;
+        assert_eq!(editor.editing.as_ref().map(|editing| editing.draft.as_str()), Some("typed in the card"));
+        assert_eq!(editor.note.as_ref().map(|note| note.draft.as_str()), Some("typed in the note"));
+        assert_eq!((&editor.doc.map, editor.doc.dirty, editor.can_undo()), (&map, dirty, can_undo), "the document was touched");
+
+        // The person typed on, between the question and the end.
+        window.editor_mut().note.as_mut().expect("the note").draft.push_str(", and more");
+        window.before_the_session_ends(Ending);
+        window.shutdown_recovery();
+        drop(window);
+        assert_eq!(std::fs::read(&file).expect("the file"), on_disk);
+        let back = recovered(&root).expect("a copy");
+        let node = back.root().expect("a root");
+        assert_eq!((node.text.as_str(), node.note.as_deref()), ("typed in the card", Some("typed in the note, and more")), "dirty: {dirty}");
+    }
+}
+
+/// A card whose text was cleared keeps the one it has, as when Enter confirms it.
+#[test]
+fn an_empty_card_is_not_a_change_at_the_end_of_the_session() {
+    let root = scratch("session-empty");
+    let (mut window, _) = window_with_a_file(&root);
+    let id = root_id(&window);
+    window.editor_mut().begin_edit(&id);
+    window.editor_mut().editing.as_mut().expect("the field").draft = "  ".into();
+    window.before_the_session_ends(Query);
+    window.before_the_session_ends(Ending);
+    assert_eq!(copies(&root), Vec::<String>::new());
+    window.shutdown_recovery();
+    assert_eq!(recovered(&root), None);
+}
+
+/// Nothing unsaved: nothing is written, and nothing is offered.
+#[test]
+fn the_end_of_the_session_writes_nothing_for_a_saved_map() {
+    let root = scratch("session-clean");
+    let (mut window, _) = window_with_a_file(&root);
+    window.before_the_session_ends(Query);
+    window.before_the_session_ends(Ending);
+    assert_eq!(copies(&root), Vec::<String>::new());
+    window.shutdown_recovery();
+    let left: Vec<_> = std::fs::read_dir(&root).expect("list").flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// The session goes on after all: the person keeps the window, and a normal close later deletes the copy as always.
+#[test]
+fn a_session_that_does_not_end_changes_nothing() {
+    let root = scratch("session-cancelled");
+    let (mut window, _) = window_with_a_file(&root);
+    let id = root_id(&window);
+    window.editor_mut().open_note(&id);
+    window.editor_mut().note.as_mut().expect("the note").draft = "half a note".into();
+    window.before_the_session_ends(Query);
+    assert_eq!(copies(&root).len(), 1);
+    window.before_the_session_ends(Cancelled);
+    assert_eq!(window.editor.note.as_ref().map(|note| note.draft.as_str()), Some("half a note"));
+    window.shutdown_recovery();
+    assert_eq!(copies(&root), Vec::<String>::new());
+}
+
+/// Nowhere to write, or a folder that is gone: it goes to the log, and nothing panics.
+#[test]
+fn a_copy_that_cannot_be_written_does_not_stop_the_end_of_the_session() {
+    let mut without = app(None);
+    without.editor_mut().doc.dirty = true;
+    without.before_the_session_ends(Query);
+    without.before_the_session_ends(Ending);
+    without.shutdown_recovery();
+
+    let root = scratch("session-refused");
+    let (mut window, _) = window_with_a_file(&root);
+    let id = root_id(&window);
+    window.editor_mut().add_child(&id);
+    // A folder in the place of the copy.
+    let copy = window.own_copy_for_test().expect("a session");
+    std::fs::create_dir_all(copy.join("in the way")).expect("a folder");
+    window.before_the_session_ends(Query);
+    window.before_the_session_ends(Ending);
+    assert!(copy.is_dir(), "the copy was written after all");
+    window.shutdown_recovery();
+}
+
+/// While the person types, the copy of every 30 seconds has it too, and it goes when it is confirmed and saved.
+#[test]
+fn the_copy_of_every_interval_has_what_is_still_in_a_field() {
+    let root = scratch("tick-draft");
+    let (window, _) = window_with_a_file(&root);
+    let mut h = harness(window);
+    assert!(copies(&root).is_empty());
+    let id = root_id(h.state());
+    h.state_mut().editor_mut().open_note(&id);
+    h.run_steps(3);
+    assert!(copies(&root).is_empty(), "an open note with nothing typed is no change");
+    h.state_mut().editor_mut().note.as_mut().expect("the note").draft = "half a note".into();
+    h.run_steps(3);
+    let copy = h.state().own_copy_for_test().expect("a session");
+    assert!(std::fs::read_to_string(copy).expect("a copy").contains("half a note"));
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, "file.save");
+    h.run_steps(3);
+    assert!(copies(&root).is_empty());
+}

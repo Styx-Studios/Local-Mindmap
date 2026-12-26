@@ -4,6 +4,7 @@
 //! waits for the 10 s handshake timeout.
 
 use std::io::{BufRead, Read};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -299,4 +300,34 @@ fn the_token_variable_is_a_token_or_unset() {
     assert_eq!(token, Some(Token::parse("a-token-the-user-chose-0123456789").expect("a token")));
     let e = name.token_from_variable(Some("short".into())).expect_err("too short");
     assert!(e.contains("LOCALMINDMAP_CONTROL_TOKEN") && e.contains("16 bytes") && !e.contains("short"), "{e}");
+}
+
+/// A request counts as being answered from its arrival until its reply is written, but not for ever.
+#[test]
+fn a_request_is_being_answered_until_its_reply_is_written() {
+    let tmp = TestTokenDir::new("answering").expect("temp folder");
+    let mut control = start_in(&tmp, short());
+    let wait_for = |control: &Control, answering: bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while control.is_answering() != answering {
+            assert!(Instant::now() < deadline, "is_answering never became {answering}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    assert!(!control.is_answering());
+    let (to, source) = (addr(&control), lookup_in(&tmp));
+    let client = std::thread::spawn(move || {
+        let mut remote = Remote::connect_authenticated(&to, source).expect("the channel");
+        let reply = remote.call("app.info", json!({}));
+        (remote, reply)
+    });
+    // It waits for the window, which has not looked yet.
+    wait_for(&control, true);
+    assert!(!control.answering.is_any(Duration::ZERO), "a limit that has passed");
+    let mut session = Session::new(None);
+    answer(&mut control, &mut session, || client.is_finished());
+    let (_remote, reply) = client.join().expect("the client");
+    assert_eq!(reply.expect("a reply")["id"], "localmindmap");
+    // The connection stays open, and holds nothing.
+    wait_for(&control, false);
 }

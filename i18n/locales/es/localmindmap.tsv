@@ -198,3 +198,15 @@
 	{name} is on disk, and this window cannot tell whether another program changed it since the recovered copy was taken. Saving here could replace those changes.	{name} está en el disco, y esta ventana no puede saber si otro programa lo modificó después de tomarse la copia recuperada. Guardar aquí podría reemplazar esos cambios.
 	A file dialog is already open. Finish it, then choose again.	Ya hay una ventana de archivo abierta. Termina en ella y vuelve a elegir.
 	The map you picked to open is waiting for this answer. Choose Overwrite or Cancel first.	El mapa que elegiste abrir espera esta respuesta. Elige Sobrescribir o Cancelar primero.
+	{app} could not start	{app} no se abrió
+	{app} did not open: none of the graphics drivers of this computer could draw its window.	{app} no se abrió: ningún controlador gráfico de este equipo pudo dibujar la ventana.
+	{app} did not open: the chosen graphics could not draw its window.	{app} no se abrió: los gráficos elegidos no pudieron dibujar la ventana.
+	What was tried:	Lo que se intentó:
+	Updating the video driver, from the maker of the graphics card or through Windows Update, usually solves this.	Actualizar el controlador de vídeo, desde el fabricante de la tarjeta gráfica o con Windows Update, suele resolverlo.
+	Updating the system usually solves this: the video driver comes with it.	Actualizar el sistema suele resolverlo: el controlador de vídeo viene incluido.
+	To choose the graphics by hand, set the environment variable WGPU_BACKEND to one of {backends} and open {app} again.	Para elegir los gráficos a mano, asigne a la variable de entorno WGPU_BACKEND uno de estos valores: {backends}. Después abra {app} de nuevo.
+	The environment variable WGPU_BACKEND chose these graphics, so nothing else was tried. Remove it and open {app} again.	La variable de entorno WGPU_BACKEND eligió estos gráficos, así que no se intentó nada más. Quítela y abra {app} de nuevo.
+	The details are in this file:	Los detalles están en este archivo:
+	the settings could not be saved: {error}	no se pudo guardar la configuración: {error}
+	another window is writing the settings	otra ventana está guardando la configuración
+	there is no folder for settings	no hay una carpeta para la configuración

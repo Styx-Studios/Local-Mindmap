@@ -96,8 +96,8 @@ impl LocalApp {
     /// Writes the map to `path`, its own file, unless another program changed the file since this
     /// window read or wrote it (see the module). `then` follows a save that wrote.
     pub(super) fn save_own(&mut self, ctx: &egui::Context, path: PathBuf, then: Then) {
-        // What is typed in a card and not confirmed yet is part of the map being saved.
-        self.editor.commit_edit();
+        // What is typed in a card or a note and not confirmed yet is part of the map being saved.
+        self.editor.settle_drafts();
         match self.editor.doc.save_checked(&path) {
             Ok(Saved::Written) => {
                 self.after_write();

@@ -16,7 +16,7 @@ use crate::doc::Document;
 use crate::edit::{self, Editor};
 use crate::i18n;
 use crate::pickers::{Picked, Pickers};
-use crate::prefs::Prefs;
+use crate::prefs::{Prefs, Store};
 use crate::recovery::{self, Recovery};
 use crate::suite_entry::APP;
 use crate::tl;
@@ -75,11 +75,12 @@ pub struct LocalApp {
     settings_open: bool,
     /// The command palette (Ctrl+K, or the search icon of the top bar).
     palette: craft_palette::Palette,
-    /// Whether the settings are written to disk (off in the headless tests: they must not touch the
-    /// user's file).
-    persist: bool,
-    /// The settings the app remembers between runs (the interface language).
+    /// The settings the app remembers between runs, as this window has them.
     prefs: Prefs,
+    /// The settings file, and what it had of them the last time this window read or wrote it.
+    store: Store,
+    /// The settings could not be saved: said once, until a save works again.
+    save_failed: bool,
     pub(crate) editor: Editor,
     pending: Option<Pending>,
     /// The unsaved-changes guard on window close.
@@ -117,6 +118,8 @@ pub struct LocalApp {
     offers: VecDeque<recovery::Found>,
     /// A copy that could not be written was reported once; it is not repeated every interval.
     recovery_failed: bool,
+    /// Windows is ending the session (sign out, shut down): what is unsaved stays in the recovery copy.
+    session_ending: bool,
 }
 
 impl LocalApp {
@@ -125,12 +128,19 @@ impl LocalApp {
         self.control = control;
         self.roots = roots;
     }
-    pub fn new(cc: &eframe::CreationContext<'_>, frame: craft_window::Frame, initial: Option<PathBuf>) -> Self {
+
+    /// The window's app: the settings as `main` read them, the map to open, and the folder of the recovery copies.
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        frame: craft_window::Frame,
+        store: Store,
+        initial: Option<PathBuf>,
+        recovery: Option<PathBuf>,
+    ) -> Self {
         crate::fonts::install(&cc.egui_ctx);
         // Linux: the desktop's light/dark choice, which winit does not report.
         craft_desktop_theme::follow(&cc.egui_ctx);
-        let prefs = Prefs::load();
-        i18n::set_language(&prefs.language);
+        let prefs = store.saved().clone();
         // The SVG loader for the suite's icons (theme, settings).
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let mode = crate::theme::mode_from_pref(&prefs.theme);
@@ -144,8 +154,9 @@ impl LocalApp {
             about_open: false,
             settings_open: false,
             palette: craft_palette::Palette::default(),
-            persist: true,
             prefs,
+            store,
+            save_failed: false,
             editor: Editor::new(edit::new_document()),
             pending: None,
             close: close::Guard::default(),
@@ -163,6 +174,7 @@ impl LocalApp {
             recovery: None,
             offers: VecDeque::new(),
             recovery_failed: false,
+            session_ending: false,
         };
         app.editor.set_theme(theme);
         app.editor.mode = mode;
@@ -172,7 +184,7 @@ impl LocalApp {
         if let Some(path) = initial {
             app.open_path(path);
         }
-        app.start_recovery(recovery::default_root());
+        app.start_recovery(recovery);
         app
     }
 
@@ -248,7 +260,7 @@ impl LocalApp {
             self.offers.clear();
             return;
         };
-        let written = store.write_now(&self.editor.doc, Instant::now());
+        let written = store.write_now(&self.editor.doc, None, Instant::now());
         match &written {
             Ok(()) => {
                 if let Err(e) = store.discard(&found.id) {
@@ -274,7 +286,10 @@ impl LocalApp {
     /// Keeps this window's recovery copy in step with the map (see `recovery::Recovery::tick`).
     fn keep_recovery_copy(&mut self, ctx: &egui::Context) {
         let Some(store) = &mut self.recovery else { return };
-        match store.tick(&self.editor.doc, Instant::now()) {
+        let editor = &self.editor;
+        let with_drafts = || editor.map_with_drafts();
+        let drafts: recovery::Drafts<'_> = if editor.has_typed_draft() { Some(&with_drafts) } else { None };
+        match store.tick(&editor.doc, drafts, Instant::now()) {
             Ok(wake) => {
                 self.recovery_failed = false;
                 if let Some(wake) = wake {
@@ -307,11 +322,17 @@ impl LocalApp {
         self.remember();
     }
 
-    /// Writes the preferences the way the Settings window always has (`Prefs::save`). The headless
-    /// tests build the app with `persist` off, so a click there never touches the machine's file.
-    fn remember(&self) {
-        if self.persist {
-            self.prefs.save();
+    /// Writes what changed of the settings. A failure is told once, until a save works again: the choice holds in this
+    /// window, and the next save tries it again.
+    fn remember(&mut self) {
+        match self.store.save(&self.prefs) {
+            Ok(()) => self.save_failed = false,
+            Err(e) => {
+                log::warn!("prefs: the settings could not be saved: {e}");
+                if !std::mem::replace(&mut self.save_failed, true) {
+                    self.report(i18n::tr_fmt("the settings could not be saved: {error}", &[("error", tl!(&e.to_string()))]));
+                }
+            }
         }
     }
 
@@ -340,6 +361,12 @@ impl LocalApp {
     /// The command palette, when open: runs what the user picked.
     fn palette(&mut self, ctx: &egui::Context) {
         if !self.palette.is_open() {
+            return;
+        }
+        // The palette reads Enter, Esc and the arrows wherever the focus is: a question of the window takes its place.
+        // (The update card keeps its own keys: `craft-update` takes them from the input.)
+        if self.asking() {
+            self.palette.close();
             return;
         }
         let commands = self.commands(ctx);
@@ -551,12 +578,12 @@ impl LocalApp {
         self.replace_map(Some(ctx), Replace::Open);
     }
 
-    /// Replaces the open map now when it is clean; with unsaved changes, the prompt asks first
+    /// Replaces the open map now when it is clean; with unsaved changes (also those still in a field), the prompt asks first
     /// (`replace_prompt`). `ctx` is only needed to open the picker at once.
     fn replace_map(&mut self, ctx: Option<&egui::Context>, what: Replace) {
         match ctx {
-            Some(ctx) if !self.editor.doc.dirty => self.do_replace(ctx, what),
-            None if !self.editor.doc.dirty && what == Replace::New => self.new_blank(),
+            Some(ctx) if !self.editor.is_unsaved() => self.do_replace(ctx, what),
+            None if !self.editor.is_unsaved() && what == Replace::New => self.new_blank(),
             _ => self.replace = Some(what),
         }
     }
@@ -566,7 +593,7 @@ impl LocalApp {
             Replace::New => self.new_blank(),
             Replace::Open => {
                 // A map with unsaved edits gets here only from "Don't save": those edits may go.
-                let agreed = self.editor.doc.dirty.then(|| self.editor.doc.map.clone());
+                let agreed = self.editor.is_unsaved().then(|| self.editor.map_with_drafts());
                 if self.pick_map_to_open(ctx) {
                     self.open_over = agreed;
                 }
@@ -646,6 +673,8 @@ impl LocalApp {
 
     /// Writes the map in `kind` to `path`. The file is written atomically, like a map.
     fn export_to(&mut self, path: &Path, kind: edit::ExportKind) {
+        // As a save: the file has what is on the screen.
+        self.editor.settle_drafts();
         let bytes = match self.editor.export(kind) {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -672,8 +701,8 @@ impl LocalApp {
     /// Writes the map to `path` whatever the file holds: a file the person picked in Save As (the
     /// picker asks before replacing one), or Overwrite in the file-changed dialog.
     fn save_to(&mut self, path: &Path) -> bool {
-        // What is typed in a card and not confirmed yet is part of the map being saved.
-        self.editor.commit_edit();
+        // What is typed in a card or a note and not confirmed yet is part of the map being saved.
+        self.editor.settle_drafts();
         match self.editor.doc.save(path) {
             Ok(()) => {
                 self.after_write();
@@ -701,7 +730,7 @@ impl LocalApp {
         if self.conflict.is_some() {
             return;
         }
-        if self.close.request(self.editor.doc.dirty) {
+        if self.close.request(self.editor.is_unsaved()) {
             // The modal asks; the window stays.
             return;
         }
@@ -757,17 +786,35 @@ impl LocalApp {
         }
     }
 
-    /// The file commands. The map's own keys (arrows, Tab, Enter, undo) are the editor's. While the
-    /// file-changed dialog is up they wait, and `Esc` is the dialog's.
+    /// Whether one of the window's own questions is up: save over a file that changed, save before closing or replacing
+    /// the map, recover a crashed window's copy.
+    fn asking(&self) -> bool {
+        self.conflict.is_some() || self.close.is_confirming() || self.replace.is_some() || !self.offers.is_empty()
+    }
+
+    /// Whether a card or a dialog is over the window: the update card or another modal, a question of the window's, the
+    /// Settings or the About. The keyboard and the files dropped are not for what is behind it.
+    fn covered(&self, ctx: &egui::Context) -> bool {
+        // egui knows the modal of the last frame; `craft-update` keeps the keys of its card by itself, and this doesn't
+        // count on it. The progress of an update is a strip in the corner, not modal, and covers nothing.
+        ctx.memory(|memory| memory.top_modal_layer()).is_some() || self.asking() || self.settings_open || self.about_open
+    }
+
+    /// The file commands. The map's own keys (arrows, Tab, Enter, undo) are the editor's. Behind a card or a dialog
+    /// they wait, and so does the palette's; the `Esc` of the file-changed dialog is taken here, for the dialog.
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.conflict.is_some() {
-            self.conflict_escape = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        self.conflict_escape = self.conflict.is_some() && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if self.covered(ctx) {
             return;
         }
-        self.conflict_escape = false;
-        // The other questions (save before closing or replacing the map, recover a crashed copy) are
-        // modal too: the window's shortcuts wait for their answer. Their `Esc` stays theirs.
-        if self.close.is_confirming() || self.replace.is_some() || !self.offers.is_empty() {
+        // Ctrl+K also closes the palette. While it is open, or with a window of the map's or of the AI's open, the file
+        // commands wait too, but for the save of a note being written.
+        if (self.palette.is_open() || !self.editor.window_open()) && craft_palette::Palette::shortcut_pressed(ctx) {
+            self.palette.toggle();
+            return;
+        }
+        let note = self.editor.note.is_some();
+        if self.palette.is_open() || (self.editor.window_open() && !note) {
             return;
         }
         let (new, open, save, save_as) = ctx.input(|i| {
@@ -779,13 +826,10 @@ impl LocalApp {
                 command && i.key_pressed(egui::Key::S) && i.modifiers.shift,
             )
         });
-        if craft_palette::Palette::shortcut_pressed(ctx) {
-            self.palette.toggle();
-        }
-        if new {
+        if new && !note {
             self.new_map();
         }
-        if open {
+        if open && !note {
             self.ask_open(ctx);
         }
         if save_as {
@@ -797,8 +841,9 @@ impl LocalApp {
 
     /// A map dropped on the window opens, like a file passed on the command line.
     fn take_dropped_files(&mut self, ctx: &egui::Context) {
-        // Not while the file-changed dialog is up: it would put a second question on screen.
-        if self.conflict.is_some() {
+        // Not behind a card, a dialog or a window: it would put a second question on the screen, or replace the map
+        // under what the person is doing.
+        if self.covered(ctx) || self.palette.is_open() || self.editor.window_open() {
             return;
         }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
@@ -905,7 +950,8 @@ impl LocalApp {
 
     /// Esc closes a window of the shell (egui answers Esc only for `Modal`; these are `Window`s).
     /// Not while a text field has the keyboard (its Esc is its own), the palette is open (its Esc
-    /// is the palette's, which is drawn after and closes itself), or a popup was open when the
+    /// is the palette's, which is drawn after and closes itself), a modal is over it (the update card's Esc is
+    /// the card's), or a popup was open when the
     /// window started being drawn (`popup_was_open`: the Esc that closes a dropdown inside
     /// Settings is the dropdown's, and the dropdown has already closed itself by then). Known
     /// and accepted for now: the Esc that closes the card's menu closes Settings in the same
@@ -915,6 +961,7 @@ impl LocalApp {
             && !self.palette.is_open()
             && !ctx.text_edit_focused()
             && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|memory| memory.top_modal_layer()).is_none()
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
     }
 
@@ -996,13 +1043,69 @@ impl eframe::App for LocalApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.shutdown_recovery();
     }
+
+    /// Windows is signing out or shutting down.
+    fn on_session_end(&mut self, ending: &eframe::SessionEnding) {
+        self.before_the_session_ends(ending.phase);
+    }
 }
 
 impl LocalApp {
+    /// Windows asks whether the session may end (`Query`), ends it (`Ending`), or gives it up (`Cancelled`), and may
+    /// end the process as soon as `Ending` is handled. The unsaved map, with what is typed in a card or a note, goes to
+    /// the recovery copy, which the next start offers; the map's own file is not written, nothing is asked and nothing
+    /// waits. The fields stay as they are: the person may go on typing if the session does.
+    pub(crate) fn before_the_session_ends(&mut self, phase: eframe::SessionEndPhase) {
+        self.session_ending = phase != eframe::SessionEndPhase::Cancelled;
+        if !self.session_ending {
+            return;
+        }
+        let editor = &self.editor;
+        if let Some(store) = &mut self.recovery {
+            let with_drafts = || editor.map_with_drafts();
+            let drafts: recovery::Drafts<'_> = if editor.has_typed_draft() { Some(&with_drafts) } else { None };
+            let now = Instant::now();
+            // With nothing unsaved, a copy that is still there goes.
+            let kept = if editor.is_unsaved() { store.write_now(&editor.doc, drafts, now) } else { store.tick(&editor.doc, None, now).map(drop) };
+            if let Err(e) = kept {
+                log::warn!("recovery: the session is ending and the copy could not be written: {e}");
+            }
+        } else if editor.is_unsaved() {
+            log::warn!("recovery: the session is ending with unsaved changes, and there is no folder for a copy");
+        }
+        // A choice whose save had failed gets one more try. After the copy, since it may wait for another window.
+        if self.store.is_pending(&self.prefs) {
+            self.remember();
+        }
+    }
+
+    /// Whether closing the app now would cut something the person or an agent started: unsaved changes (also those
+    /// still in a field), a question on the screen, a file dialog, an answer of the AI, a command of the control
+    /// channel. An update waits for it to close the app.
+    fn work_in_progress(&self) -> bool {
+        self.editor.is_unsaved()
+            || self.asking()
+            || self.pickers.busy()
+            || self.editor.ai.busy()
+            || self.control.as_ref().is_some_and(crate::automation::control::Control::is_answering)
+    }
+
+    /// The update card for this frame (`show` is [`Updater::show_if`]), and what it asks for.
+    pub(crate) fn update_step(&mut self, ctx: &egui::Context, show: impl FnOnce(&mut Updater, &egui::Context, bool) -> Action) {
+        let can_close = !self.work_in_progress();
+        match show(&mut self.updater, ctx, can_close) {
+            Action::None => {}
+            Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
+            // The update is installed: close through the normal path (the guard still asks if the map is dirty), and
+            // the helper restarts us.
+            Action::Close => self.request_close(ctx),
+        }
+    }
+
     /// The window wants to close (its X, `Alt+F4`, the taskbar): a dirty map cancels the close and
     /// shows the prompt; with the file-changed dialog up the close is cancelled and the dialog stays.
     fn os_close_request(&mut self, ctx: &egui::Context) {
-        if self.conflict.is_some() || self.close.request(self.editor.doc.dirty) {
+        if self.conflict.is_some() || self.close.request(self.editor.is_unsaved()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
     }
@@ -1067,7 +1170,7 @@ impl LocalApp {
     /// file does.
     fn open_picked(&mut self, ctx: &egui::Context, path: PathBuf) {
         let agreed = self.open_over.take();
-        if self.editor.doc.dirty && agreed.as_ref() != Some(&self.editor.doc.map) {
+        if self.editor.is_unsaved() && agreed.as_ref() != Some(&self.editor.map_with_drafts()) {
             self.replace_map(Some(ctx), Replace::Path(path));
         } else {
             self.open_path(path);
@@ -1077,7 +1180,7 @@ impl LocalApp {
 
 impl LocalApp {
     /// The app as the headless tests build it: no `eframe` creation context, no saved preferences read or written
-    /// (the caller's `prefs` are used as given; the tests never change the theme or the language, which save them).
+    /// (the caller's `prefs` are used as given; what a test saves goes to a folder of its own).
     #[cfg(test)]
     pub(crate) fn for_test(frame: craft_window::Frame, prefs: Prefs, doc: Document, mode: ThemeMode) -> Self {
         let theme = crate::theme::Theme::resolve(mode, true);
@@ -1091,8 +1194,9 @@ impl LocalApp {
             about_open: false,
             settings_open: false,
             palette: craft_palette::Palette::default(),
-            persist: false,
+            store: Store::with(crate::prefs::file().expect("the folder of the test"), prefs.clone()),
             prefs,
+            save_failed: false,
             editor,
             pending: None,
             close: close::Guard::default(),
@@ -1110,6 +1214,7 @@ impl LocalApp {
             recovery: None,
             offers: VecDeque::new(),
             recovery_failed: false,
+            session_ending: false,
         }
     }
 
@@ -1152,11 +1257,19 @@ impl LocalApp {
         self.start_recovery(Some(root));
     }
 
-    /// The window closed normally: its recovery copy (if any) and its session go.
+    /// This window's recovery copy, written or not.
+    #[cfg(test)]
+    pub(crate) fn own_copy_for_test(&self) -> Option<PathBuf> {
+        self.recovery.as_ref().map(recovery::Recovery::own_copy)
+    }
+
+    /// The window closed normally: its recovery copy (if any) and its session go. At the end of a Windows session what
+    /// is unsaved was not given up by anybody, and its copy stays.
     pub(crate) fn shutdown_recovery(&mut self) {
-        if let Some(store) = self.recovery.take()
-            && let Err(e) = store.close()
-        {
+        let Some(store) = self.recovery.take() else { return };
+        if self.session_ending && self.editor.is_unsaved() {
+            store.leave();
+        } else if let Err(e) = store.close() {
             log::warn!("recovery: the session could not be closed: {e}");
         }
     }
@@ -1166,7 +1279,7 @@ impl LocalApp {
         self.prefs.language.clone()
     }
 
-    /// The interface language of a test window (nothing is saved: `persist` is off).
+    /// The interface language of a test window (nothing is saved).
     #[cfg(test)]
     pub(crate) fn set_language_for_test(&mut self, code: &str) {
         self.prefs.language = code.to_string();
@@ -1212,12 +1325,24 @@ impl LocalApp {
     /// Opens the update prompt, as the check at start does when it finds a release.
     #[cfg(test)]
     pub(crate) fn offer_update_for_test(&mut self) {
-        self.updater.offer(craft_update::Release {
+        self.updater.offer_without_a_pause(craft_update::Release {
             tag: "v9.9.9".into(),
             name: "Local Mindmap v9.9.9".into(),
             html_url: "https://example.invalid/9.9.9".into(),
             ..Default::default()
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settings_file_for_test(&self) -> PathBuf {
+        self.store.file().to_path_buf()
+    }
+
+    /// The choice in the Settings window, made and saved.
+    #[cfg(test)]
+    pub(crate) fn set_update_check_for_test(&mut self, check: bool) {
+        self.prefs.check_updates_at_startup = check;
+        self.remember();
     }
 
     #[cfg(test)]
@@ -1235,7 +1360,6 @@ impl LocalApp {
         &mut self.editor
     }
 
-    #[cfg(test)]
     /// The keyboard shortcuts and dropped files of the window, which `logic` handles (it needs
     /// an `eframe::Frame`, which the headless tests do not have).
     #[cfg(test)]
@@ -1290,17 +1414,10 @@ impl LocalApp {
         }
 
         // The palette, the Settings and About windows, the unsaved-changes prompt and the update
-        // prompt are drawn after the map (below): while one is open, the map must not take a key
+        // card are drawn after the map (below): while one is open, the map must not take a key
         // (they open with nothing focused, which the map cannot see), so the map is told before
         // it is drawn.
-        self.editor.keys_suspended = self.palette.is_open()
-            || self.settings_open
-            || self.about_open
-            || self.close.is_confirming()
-            || self.replace.is_some()
-            || self.conflict.is_some()
-            || !self.offers.is_empty()
-            || self.updater.prompt_open();
+        self.editor.keys_suspended = self.palette.is_open() || self.covered(ui.ctx());
         egui::CentralPanel::default_margins().show(ui, |ui| self.page(ui));
 
         if self.about_open {
@@ -1312,15 +1429,7 @@ impl LocalApp {
         self.palette(ui.ctx());
 
         // The update prompt and its progress, drawn last so it sits above the window's content.
-        match self.updater.show(ui.ctx()) {
-            Action::None => {}
-            Action::OpenUrl(url) => {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-            }
-            // The update is installed: close through the normal path (the guard still asks if the
-            // map is dirty), and the helper restarts us.
-            Action::Close => self.request_close(ui.ctx()),
-        }
+        self.update_step(ui.ctx(), Updater::show_if);
 
         // The unsaved-changes modal is the last thing drawn, so it sits above everything.
         self.close_prompt(ui);

@@ -19,9 +19,9 @@ use crate::suite_entry::APP;
 /// The record's file name inside the logs folder.
 pub const FILE: &str = "crash.log";
 
-/// `<config>/<App Name>/logs`, where the crash records go.
+/// `<config>/<App Name>/logs`, where the crash records go (see [`crate::legacy::settings_dir`]).
 pub fn log_dir() -> Option<PathBuf> {
-    crate::system::config_dir().map(|dir| dir.join(APP.name).join("logs"))
+    crate::legacy::settings_dir().map(|dir| dir.join("logs"))
 }
 
 /// Installs the hook, writing into `dir` (nothing is written without one), then running the

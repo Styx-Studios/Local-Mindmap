@@ -188,7 +188,11 @@ fn loopback() -> TcpListener {
 /// Run `mcp` with `args` as a user whose folders are inside `tmp`, send one `command_run` of
 /// `edit.undo`, and return its stdout and stderr.
 fn bridge(tmp: &TestTokenDir, args: &[&str]) -> (String, String) {
-    let mut cmd = binary(tmp);
+    bridge_as(binary(tmp), args)
+}
+
+/// [`bridge`] with the program of `cmd`, whose environment the test chose.
+fn bridge_as(mut cmd: Command, args: &[&str]) -> (String, String) {
     cmd.arg("mcp").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().expect("the app starts");
     let mut stdin = child.stdin.take().expect("stdin");
@@ -238,6 +242,51 @@ fn connect_takes_the_token_from_the_flag_or_a_named_file() {
     let (stdout, stderr) = bridge(&tmp, &["--connect", &app.port.to_string(), "--control-token-file", file.to_string_lossy().as_ref()]);
     assert!(stdout.contains(r#""isError":false"#), "{stdout} {stderr}");
     assert_eq!(app.seen(|s| !s.methods.is_empty()).1, ["command.execute"]);
+}
+
+/// The value of `LOCALMINDMAP_CONTROL_TOKEN` is the token `mcp --connect` sends when no flag gives one:
+/// `main` takes the variable out of the environment and hands its value over. No token file exists
+/// here, so nothing else could have opened the channel.
+#[test]
+fn connect_takes_the_token_from_the_variable() {
+    let tmp = TestTokenDir::new("variable").expect("temp folder");
+    let chosen = "a-token-the-user-chose-0123456789";
+    let app = StandIn::start(loopback(), Token::parse(chosen).expect("a token"));
+    let mut cmd = binary(&tmp);
+    cmd.env("LOCALMINDMAP_CONTROL_TOKEN", chosen);
+    let (stdout, stderr) = bridge_as(cmd, &["--connect", &app.port.to_string()]);
+    assert!(stdout.contains(r#""isError":false"#), "{stdout} {stderr}");
+    assert!(!stdout.contains(chosen) && !stderr.contains(chosen), "the token is never printed");
+    let (handshakes, methods) = app.seen(|s| !s.methods.is_empty());
+    assert_eq!(handshakes, [HandshakeOutcome::Authenticated]);
+    assert_eq!(methods, ["command.execute"]);
+}
+
+/// `--help` and `--version` print and end: exit 0, no window.
+#[test]
+fn the_help_and_the_version_print_and_end() {
+    let tmp = TestTokenDir::new("help").expect("temp folder");
+    for (flag, said) in [("--help", "USAGE:"), ("--version", concat!("localmindmap ", env!("CARGO_PKG_VERSION")))] {
+        let output = exits_before_the_window(binary(&tmp).arg(flag), Duration::from_secs(20));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{flag}");
+        assert!(stdout.contains(said), "{flag}: {stdout}");
+    }
+}
+
+/// An option a command does not know is refused by its name alone, with exit code 2: what comes after its `=` may be a
+/// token, given to a command that takes none or behind a mistyped flag.
+#[test]
+fn an_unknown_option_is_named_without_its_value() {
+    let tmp = TestTokenDir::new("unknown-option").expect("temp folder");
+    let value = "a-token-the-test-chose-0123456789";
+    for (command, option) in [("run", "--control-token"), ("commands", "--control-token"), ("mcp", "--control-tokn")] {
+        let output = exits_before_the_window(binary(&tmp).args([command, &format!("{option}={value}")]), Duration::from_secs(20));
+        let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.status.code(), Some(2), "{command}: {stdout} {stderr}");
+        assert!(stdout.contains(option) || stderr.contains(option), "{command}: {stdout} {stderr}");
+        assert!(!stdout.contains(value) && !stderr.contains(value), "{command}: {stdout} {stderr}");
+    }
 }
 
 /// A wrong token is refused by the app and nothing the bridge would send runs; the bridge says
@@ -327,9 +376,15 @@ fn free_port() -> u16 {
 fn an_invalid_token_variable_stops_the_control_channel_before_the_window() {
     let tmp = TestTokenDir::new("bad-variable").expect("temp folder");
     let bad = "short-value";
-    let port = free_port().to_string();
-    let output =
-        exits_before_the_window(binary(&tmp).env("LOCALMINDMAP_CONTROL_TOKEN", bad).args(["--control", &port]), Duration::from_secs(20));
+    // Another program may take a port between the moment it is known free and the app's start; the app
+    // then stops at the port, and the test tries another one.
+    let output = (0..5)
+        .map(|_| {
+            let port = free_port().to_string();
+            exits_before_the_window(binary(&tmp).env("LOCALMINDMAP_CONTROL_TOKEN", bad).args(["--control", &port]), Duration::from_secs(20))
+        })
+        .find(|output| !String::from_utf8_lossy(&output.stderr).contains("cannot listen on"))
+        .expect("a port that stays free");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("LOCALMINDMAP_CONTROL_TOKEN") && !stderr.contains(bad), "{stderr}");

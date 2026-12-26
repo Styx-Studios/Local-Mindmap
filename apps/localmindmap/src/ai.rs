@@ -234,6 +234,11 @@ impl Ai {
         self.connection.as_ref()
     }
 
+    /// Whether one of the AI's windows is open: Connections, Generate map or Rewrite (the chat is a panel beside the map).
+    pub fn window_open(&self) -> bool {
+        self.settings_open || self.generate_topic.is_some() || self.rewrite.is_some()
+    }
+
     /// Whether an answer is in flight.
     pub fn busy(&self) -> bool {
         self.running.is_some()

@@ -86,6 +86,26 @@ pub fn old_dir_of(new: &Path) -> Option<PathBuf> {
     Some(new.with_file_name(old))
 }
 
+/// Whether the old-named folder is still in the place of `new`: its move failed and the next start tries again. Until
+/// then nobody may make `new`, or the old one would have nowhere to go.
+pub fn waits_to_move(new: &Path) -> bool {
+    std::fs::symlink_metadata(new).is_err() && old_dir_of(new).is_some_and(|old| old.is_dir())
+}
+
+/// The app's settings folder: preferences, logs and recovery copies. The old-named one while it [waits](waits_to_move),
+/// so the person's settings and copies are still found, and what this run writes moves along with them.
+pub fn settings_dir() -> Option<PathBuf> {
+    crate::system::config_dir().map(|dir| in_use(dir.join(APP.name)))
+}
+
+/// `new`, or the old-named folder that still waits to take its place.
+fn in_use(new: PathBuf) -> PathBuf {
+    match old_dir_of(&new) {
+        Some(old) if waits_to_move(&new) => old,
+        _ => new,
+    }
+}
+
 /// [`migrate_dir`] from the folder the old name used in place of `new`, when there is one.
 pub fn migrate_from_old_name(new: &Path) -> Outcome {
     old_dir_of(new).map_or(Outcome::Nothing, |old| {
@@ -378,6 +398,34 @@ mod tests {
         crate::scratch::folder(tag)
     }
 
+    /// An old folder that could not be moved stays in use, whole, and nothing makes the new one: the next start moves
+    /// it with all that was written meanwhile.
+    #[test]
+    fn a_folder_that_waits_to_be_moved_stays_in_use() {
+        let config = crate::system::config_dir().expect("a folder");
+        let (new, old) = (config.join(APP.name), config.join("Local Mind"));
+        assert_eq!((settings_dir(), waits_to_move(&new)), (Some(new.clone()), false), "a first start");
+        std::fs::create_dir_all(&old).expect("the old folder");
+        std::fs::write(old.join("prefs.json"), r#"{"language":"es"}"#).expect("the old settings");
+        assert_eq!((settings_dir(), waits_to_move(&new)), (Some(old.clone()), true));
+
+        let mut store = crate::prefs::Store::open(crate::prefs::file());
+        assert_eq!(store.saved().language, "es");
+        let mut prefs = store.saved().clone();
+        prefs.theme = "dark".into();
+        store.save(&prefs).expect("saved");
+        assert_eq!(crate::crash::log_dir(), Some(old.join("logs")));
+        assert_eq!(crate::recovery::default_root(), Some(old.join("recovery")));
+        assert!(!new.exists(), "the new folder was made while the old one waits");
+
+        assert_eq!(migrate_from_old_name(&new), Outcome::Moved);
+        assert_eq!((settings_dir(), waits_to_move(&new)), (Some(new.clone()), false));
+        assert_eq!(crate::prefs::Store::open(crate::prefs::file()).saved(), &prefs);
+        // An old folder that came back (another version of the app) is not the one in use.
+        std::fs::create_dir_all(&old).expect("the old folder");
+        assert_eq!((settings_dir(), waits_to_move(&new)), (Some(new), false));
+    }
+
     fn old_folder(root: &Path, name: &str) -> PathBuf {
         let old = root.join(name);
         std::fs::create_dir_all(old.join("logs")).expect("old folder");
@@ -507,7 +555,7 @@ mod tests {
             assert_eq!(migrate_from_old_name(&root.join(new)), Outcome::Moved, "{old} -> {new}");
             assert!(root.join(new).join("prefs.json").is_file(), "{new}");
             assert!(!root.join(old).exists(), "{old}");
-            }
+        }
     }
 
     #[test]

@@ -10,12 +10,13 @@ use std::ffi::OsString;
 use std::io::Write;
 
 use craft_mcp::automation::RootFlags;
-use craft_mcp::control_auth::{ChannelName, ClientTokenFlags, ConnectError};
+use craft_mcp::control_auth::{ChannelName, ClientTokenFlags, ConnectError, option_name};
 use craft_mcp::remote::{Target, reach_app_with_variable};
 use serde_json::{Value, json};
 
 use super::catalogue;
 use super::control::channel_name;
+use super::launch::{is_option, roots};
 use super::mcp::{Automation, Backend};
 use super::session::Session;
 
@@ -46,6 +47,9 @@ USAGE:
   localmindmap commands [--search TEXT]
       Print the command catalogue as JSON; --search keeps the ids, labels or menus containing TEXT.
 
+A line that is wrong (an option the command does not know, a value that is missing) is refused with
+exit code 2 and nothing runs; a command that ran and failed ends with 1.
+
 The map is the document: they edit one through the same editor the window uses. Start the window
 with `localmindmap --control PORT [--control-token TOKEN]` and point an MCP client at
 `localmindmap mcp --connect PORT` for the live mode. The window's channel listens on 127.0.0.1 only
@@ -57,54 +61,112 @@ Windows (readable by you, the administrators and SYSTEM), else in $XDG_RUNTIME_D
 it stays until the next run on that port replaces it. Without a token the channel does not open.
 ";
 
-/// Whether `args` start one of the commands [`run`] answers (`mcp`, `run`, `commands`).
-pub fn is_command(args: &[String]) -> bool {
-    matches!(args.first().map(String::as_str), Some("mcp" | "run" | "commands"))
+/// Why a command line did not do what it asked.
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    /// The line itself is wrong, and nothing of it ran: exit code 2.
+    Usage(String),
+    /// It ran and failed: exit code 1.
+    Failed(String),
 }
 
-/// Run the agent-native command line when `args` ask for it; `None` means the window.
+impl Failure {
+    fn code(&self) -> u8 {
+        match self {
+            Self::Usage(_) => 2,
+            Self::Failed(_) => 1,
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Usage(why) | Self::Failed(why)) = self;
+        f.write_str(why)
+    }
+}
+
+/// The refusal of an argument that `command` does not take: an option by its name alone and anything
+/// else unsaid, as either may carry the control token.
+fn unexpected(command: &str, arg: &str) -> Failure {
+    if is_option(arg) {
+        Failure::Usage(format!("unknown {command} option `{}` (`localmindmap {command} --help` lists them)", option_name(arg)))
+    } else {
+        only_options(command)
+    }
+}
+
+fn only_options(command: &str) -> Failure {
+    Failure::Usage(format!("`{command}` takes only options (`localmindmap {command} --help` lists them)"))
+}
+
+/// The options of `command`: what comes before `--`, with nothing after it. (Looked at before the
+/// suite's parsers, one of which takes the `--` out and leaves what follows among the options.)
+fn options<'a>(command: &str, args: &'a [String]) -> Result<&'a [String], Failure> {
+    match args.iter().position(|arg| arg == "--") {
+        None => Ok(args),
+        Some(end) if end + 1 == args.len() => Ok(&args[..end]),
+        Some(_) => Err(only_options(command)),
+    }
+}
+
+/// The value after `flag`.
+fn value<'a>(it: &mut std::slice::Iter<'a, String>, needs: &str) -> Result<&'a String, Failure> {
+    it.next().ok_or_else(|| Failure::Usage(needs.into()))
+}
+
+/// The command `args` ask for, if any.
+fn command(args: &[OsString]) -> Option<&str> {
+    args.first()?.to_str().filter(|first| ["mcp", "run", "commands"].contains(first))
+}
+
+/// Whether `args` start one of the commands [`run`] answers (`mcp`, `run`, `commands`).
+pub fn is_command(args: &[OsString]) -> bool {
+    command(args).is_some()
+}
+
+/// Whether `args` have one of `names` before the end of the options.
+pub fn asks(args: &[OsString], names: &[&str]) -> bool {
+    args.iter().take_while(|arg| *arg != "--").any(|arg| names.iter().any(|name| arg == name))
+}
+
+/// Run the agent-native command line when `args` ask for it, and return its exit code; `None` means the window.
 /// `token_variable` is the value of `LOCALMINDMAP_CONTROL_TOKEN`, which `main` took out of the
 /// environment (`mcp --connect` sends it).
-pub fn run(args: &[String], token_variable: Option<OsString>) -> Option<i32> {
-    if args.first().map(String::as_str) == Some("mcp") {
-        // `mcp`'s stdout is its client's JSON-RPC channel: its errors go to stderr, as its other
-        // messages do.
-        return Some(match mcp(&args[1..], token_variable) {
-            Ok(()) => 0,
-            Err(e) => {
-                let _ = writeln!(std::io::stderr(), "localmindmap: {e}");
-                1
-            }
-        });
+pub fn run(args: &[OsString], token_variable: Option<OsString>) -> Option<u8> {
+    let command = command(args)?;
+    if asks(args, &["-h", "--help"]) {
+        let _ = write!(std::io::stdout(), "{USAGE}");
+        return Some(0);
     }
-    let outcome = match args.first().map(String::as_str) {
-        Some("run") => batch(&args[1..]),
-        Some("commands") => commands(&args[1..]),
-        _ => return None,
-    };
-    Some(match outcome {
-        Ok(()) => 0,
-        Err(e) => {
-            let mut out = std::io::stdout();
-            let _ = writeln!(out, "localmindmap: {e}");
-            1
-        }
-    })
+    let outcome = text(&args[1..]).and_then(|args| match command {
+        "mcp" => mcp(&args, token_variable),
+        "run" => batch(&args),
+        _ => commands(&args),
+    });
+    let Err(failure) = outcome else { return Some(0) };
+    // `mcp`'s stdout is its client's JSON-RPC channel: its errors go to stderr, as its other
+    // messages do.
+    let mut out: Box<dyn Write> = if command == "mcp" { Box::new(std::io::stderr()) } else { Box::new(std::io::stdout()) };
+    let _ = writeln!(out, "localmindmap: {failure}");
+    Some(failure.code())
 }
 
-/// The agent-native usage.
-fn help() -> Result<(), String> {
-    let mut out = std::io::stdout();
-    let _ = write!(out, "{USAGE}");
-    Ok(())
+/// The arguments after the command, which are all text; one that is not is told by its place.
+fn text(args: &[OsString]) -> Result<Vec<String>, Failure> {
+    let place = |n: usize| Failure::Usage(format!("argument {} is not valid text", n + 2));
+    args.iter().enumerate().map(|(n, arg)| arg.to_str().map(str::to_owned).ok_or_else(|| place(n))).collect()
 }
 
 /// `mcp [--connect … [--control-token …|--control-token-file …] | --headless] [roots…]`: the
 /// MCP server on stdio.
-fn mcp(args: &[String], token_variable: Option<OsString>) -> Result<(), String> {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        return help();
-    }
+fn mcp(args: &[String], token_variable: Option<OsString>) -> Result<(), Failure> {
     let chosen = backend(args, |name, connect, tokens| reach_app_with_variable(name, connect, tokens, token_variable))?;
     let mut err = std::io::stderr();
     if let Some(why) = &chosen.headless_because {
@@ -112,7 +174,7 @@ fn mcp(args: &[String], token_variable: Option<OsString>) -> Result<(), String> 
     }
     let _ = writeln!(err, "localmindmap: MCP server on stdio ({})", chosen.backend.describe());
     let mut server = craft_mcp::Server::new(Automation::new(chosen.backend));
-    server.serve(std::io::stdin().lock(), std::io::stdout().lock()).map_err(|e| e.to_string())
+    server.serve(std::io::stdin().lock(), std::io::stdout().lock()).map_err(|e| Failure::Failed(e.to_string()))
 }
 
 /// Where `mcp`'s calls go.
@@ -127,46 +189,45 @@ struct Chosen {
 fn backend(
     args: &[String],
     reach: impl FnOnce(&ChannelName, Option<&str>, ClientTokenFlags) -> Result<Target, ConnectError>,
-) -> Result<Chosen, String> {
-    let (tokens, args) = ClientTokenFlags::take(args.to_vec())?;
-    let (flags, rest) = RootFlags::take(&args)?;
+) -> Result<Chosen, Failure> {
+    let (tokens, args) = ClientTokenFlags::take(options("mcp", args)?.to_vec()).map_err(Failure::Usage)?;
+    let (flags, rest) = RootFlags::take(&args).map_err(Failure::Usage)?;
     let mut connect: Option<String> = None;
     let mut headless = false;
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--connect" => connect = Some(it.next().ok_or("--connect needs an address")?.clone()),
-            other if other.starts_with("--connect=") => connect = Some(other.trim_start_matches("--connect=").to_string()),
+            "--connect" => connect = Some(value(&mut it, "--connect needs an address")?.clone()),
             "--headless" => headless = true,
-            other => return Err(format!("unknown mcp option `{other}`")),
+            other => match other.strip_prefix("--connect=") {
+                Some(address) => connect = Some(address.to_string()),
+                None => return Err(unexpected("mcp", other)),
+            },
         }
     }
-    let roots = flags.roots()?;
+    let roots = roots(&flags).map_err(Failure::Usage)?;
     if headless && connect.is_some() {
-        return Err("use either --connect or --headless".into());
+        return Err(Failure::Usage("use either --connect or --headless".into()));
     }
     if roots.is_some() && connect.is_some() {
-        return Err("--automation-read-root and --automation-write-root confine the headless server; a running app enforces its own roots: start it with `localmindmap --control PORT --automation-read-root DIR`".into());
+        return Err(Failure::Usage("--automation-read-root and --automation-write-root confine the headless server; a running app enforces its own roots: start it with `localmindmap --control PORT --automation-read-root DIR`".into()));
     }
     if headless || roots.is_some() {
-        tokens.refuse_if_chosen("a headless session has no control channel")?;
+        tokens.refuse_if_chosen("a headless session has no control channel").map_err(Failure::Usage)?;
         return Ok(Chosen { backend: Box::new(Session::new(roots)), headless_because: None });
     }
     match reach(&channel_name()?, connect.as_deref(), tokens) {
         Ok(Target::App(remote)) => Ok(Chosen { backend: Box::new(remote), headless_because: None }),
         Ok(Target::Headless { why }) => Ok(Chosen { backend: Box::new(Session::new(None)), headless_because: Some(why) }),
-        Err(e) if e.nobody_listening() => Err(format!("{e} (start the app with `localmindmap --control PORT`)")),
-        Err(e) => Err(e.to_string()),
+        Err(e) if e.nobody_listening() => Err(Failure::Failed(format!("{e} (start the app with `localmindmap --control PORT`)"))),
+        Err(e) => Err(Failure::Failed(e.to_string())),
     }
 }
 
 /// `run [--in FILE] [--cmd ID [--params JSON] | --script FILE|-]…`: a headless script of commands.
-fn batch(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        return help();
-    }
-    let (flags, rest) = RootFlags::take(args)?;
-    let mut session = Session::new(flags.roots()?);
+fn batch(args: &[String]) -> Result<(), Failure> {
+    let (flags, rest) = RootFlags::take(options("run", args)?).map_err(Failure::Usage)?;
+    let mut session = Session::new(roots(&flags).map_err(Failure::Usage)?);
     let mut input: Option<String> = None;
     let mut steps: Vec<(String, Value)> = vec![];
     // The step of the `--cmd` just given, which the next `--params` fills.
@@ -175,34 +236,34 @@ fn batch(args: &[String]) -> Result<(), String> {
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--in" | "-i" => input = Some(it.next().cloned().ok_or("--in needs a file")?),
+            "--in" | "-i" => input = Some(value(&mut it, "--in needs a file")?.clone()),
             "--cmd" | "-c" => {
-                steps.push((it.next().cloned().ok_or("--cmd needs a command id")?, json!({})));
+                steps.push((value(&mut it, "--cmd needs a command id")?.clone(), json!({})));
                 params_for = Some(steps.len() - 1);
             }
             "--params" | "-p" => {
-                let raw = it.next().cloned().ok_or("--params needs JSON")?;
-                let params: Value = serde_json::from_str(&raw).map_err(|e| format!("--params {raw}: {e}"))?;
+                let raw = value(&mut it, "--params needs JSON")?;
+                let params: Value = serde_json::from_str(raw).map_err(|e| Failure::Usage(format!("--params is not JSON: {e}")))?;
                 if !params.is_object() {
-                    return Err(format!("--params must be a JSON object, got {raw}"));
+                    return Err(Failure::Usage("--params must be a JSON object".into()));
                 }
                 match params_for.and_then(|i| steps.get_mut(i)) {
                     Some((_, slot)) => *slot = params,
-                    None => return Err("--params must follow a --cmd".into()),
+                    None => return Err(Failure::Usage("--params must follow a --cmd".into())),
                 }
             }
             "--script" | "--commands" => {
                 let flag = arg.clone();
-                let source = it.next().cloned().ok_or(format!("{flag} needs a file, or - for standard input"))?;
+                let source = value(&mut it, &format!("{flag} needs a file, or - for standard input"))?;
                 if source == "-" && std::mem::replace(&mut stdin_read, true) {
-                    return Err(format!("{flag} - is given twice: standard input is read once"));
+                    return Err(Failure::Usage(format!("{flag} - is given twice: standard input is read once")));
                 }
-                let text = craft_mcp::script::read_source(&source, craft_mcp::script::MAX_SOURCE_BYTES).map_err(|e| format!("{flag} {e}"))?;
+                let text = craft_mcp::script::read_source(source, craft_mcp::script::MAX_SOURCE_BYTES).map_err(|e| format!("{flag} {e}"))?;
                 let parsed = craft_mcp::script::parse_commands(&format!("{flag} {source}"), &text, steps.len())?;
                 steps.extend(parsed.into_iter().map(|c| (c.id, c.params)));
                 params_for = None;
             }
-            other => return Err(format!("unknown run option `{other}`")),
+            other => return Err(unexpected("run", other)),
         }
     }
     let mut out = std::io::stdout();
@@ -222,16 +283,13 @@ fn batch(args: &[String]) -> Result<(), String> {
 }
 
 /// `commands [--search TEXT]`: the catalogue as JSON.
-fn commands(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        return help();
-    }
+fn commands(args: &[String]) -> Result<(), Failure> {
     let mut search: Option<String> = None;
-    let mut it = args.iter();
+    let mut it = options("commands", args)?.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--search" => search = Some(it.next().cloned().ok_or("--search needs text")?),
-            other => return Err(format!("unknown commands option `{other}`")),
+            "--search" => search = Some(value(&mut it, "--search needs text")?.clone()),
+            other => return Err(unexpected("commands", other)),
         }
     }
     let list = Value::Array(catalogue::search(search.as_deref(), false));

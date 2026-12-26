@@ -7,7 +7,10 @@
 //!   one place that reads it).
 //! - **When:** the first change after a clean state is copied at once; after that the map is looked at
 //!   every [`INTERVAL`] while it is dirty, and a copy is written only when the map (or its file)
-//!   changed since the last one.
+//!   changed since the last one. What is typed in a card or a note and not confirmed yet counts as a change and goes
+//!   in the copy, in the place it would take in the map.
+//! - **At the end of a Windows session** (sign out, shut down, restart) the copy is written at once and stays, for the
+//!   next start: the map's own file is never written there (`LocalApp::before_the_session_ends`).
 //! - **Until:** the map is clean again (saved, or replaced by a clean one after "Don't save"), or the
 //!   window closes normally. A clean session leaves nothing behind.
 //! - **Whose:** see [`store`]: a lock held by each running window tells its copies apart.
@@ -23,8 +26,9 @@ pub use prompt::{Answer, prompt};
 pub(crate) use store::private_dir;
 pub use store::{Found, Scan, Store};
 
+use localmindmap_model::MindMap;
+
 use crate::doc::Document;
-use crate::suite_entry::APP;
 
 /// How often a dirty map is looked at for a new copy.
 pub const INTERVAL: Duration = Duration::from_secs(30);
@@ -35,13 +39,16 @@ pub fn default_root() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("LOCALMINDMAP_RECOVERY_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    crate::system::config_dir().map(|dir| dir.join(APP.name).join("recovery"))
+    crate::legacy::settings_dir().map(|dir| dir.join("recovery"))
 }
 
 /// Seconds since the Unix epoch, now.
 pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default()
 }
+
+/// What is typed in a field and not in the map yet: the map as it would be with it. `None`: nothing is.
+pub type Drafts<'a> = Option<&'a dyn Fn() -> MindMap>;
 
 /// The copy of this window's map, kept up to date with the map.
 pub struct Recovery {
@@ -50,6 +57,8 @@ pub struct Recovery {
     last_check: Option<Instant>,
     /// What the copy on disk holds: the map's file and its JSON. `None`: there is no copy.
     written: Option<(Option<PathBuf>, Option<localmindmap_io::Stamp>, String)>,
+    /// The copy of a map that is clean again could not be deleted: when to try once more.
+    clear_again: Option<Instant>,
 }
 
 impl Recovery {
@@ -57,43 +66,62 @@ impl Recovery {
     pub fn start(root: PathBuf) -> std::io::Result<(Self, Scan)> {
         let mut store = Store::open(root)?;
         let scan = store.scan();
-        Ok((Self { store, last_check: None, written: None }, scan))
+        Ok((Self { store, last_check: None, written: None, clear_again: None }, scan))
     }
 
-    /// Keeps the copy in step with `doc` at `now`: removes it when the map is clean, writes it when
-    /// the map changed and the interval has passed. Returns when to look again (`None`: only when
-    /// the map changes, which is a frame anyway).
-    pub fn tick(&mut self, doc: &Document, now: Instant) -> Result<Option<Duration>, String> {
-        if !doc.dirty {
+    /// Keeps the copy in step with `doc` and what is typed over it at `now`: removes it when there is nothing unsaved,
+    /// writes it when something changed and the interval has passed. Returns when to look again (`None`: only when
+    /// something changes, which is a frame anyway).
+    pub fn tick(&mut self, doc: &Document, drafts: Drafts<'_>, now: Instant) -> Result<Option<Duration>, String> {
+        if !doc.dirty && drafts.is_none() {
             self.last_check = None;
-            if self.written.take().is_some() {
-                self.store.clear().map_err(|e| e.to_string())?;
-            }
-            return Ok(None);
+            return Ok(self.clear(now));
         }
+        self.clear_again = None;
         if let Some(last) = self.last_check {
             let elapsed = now.saturating_duration_since(last);
             if elapsed < INTERVAL {
                 return Ok(Some(INTERVAL - elapsed));
             }
         }
-        self.last_check = Some(now);
-        self.write_if_changed(doc)?;
+        self.write_now(doc, drafts, now)?;
         Ok(Some(INTERVAL))
     }
 
-    /// Writes the copy now (a recovered map, so it is never without one), when it differs from the last.
-    pub fn write_now(&mut self, doc: &Document, now: Instant) -> Result<(), String> {
-        self.last_check = Some(now);
-        self.write_if_changed(doc)
+    /// Removes the copy of a map that is clean again. One that cannot be deleted (another program has it open) is tried
+    /// again later: left behind, it would be offered as lost work at the next start.
+    fn clear(&mut self, now: Instant) -> Option<Duration> {
+        self.written.as_ref()?;
+        if let Some(wait) = self.clear_again.map(|at| at.saturating_duration_since(now)).filter(|wait| !wait.is_zero()) {
+            return Some(wait);
+        }
+        if let Err(e) = self.store.clear() {
+            log::warn!("recovery: the copy of a saved map could not be deleted: {e}; trying again later");
+            self.clear_again = Some(now + INTERVAL);
+            return Some(INTERVAL);
+        }
+        self.written = None;
+        self.clear_again = None;
+        None
     }
 
-    fn write_if_changed(&mut self, doc: &Document) -> Result<(), String> {
-        let json = localmindmap_io::to_json(&doc.map).map_err(|e| e.to_string())?;
+    /// Writes the copy now, when it differs from the last: a recovered map, so it is never without one, and the end of
+    /// a Windows session.
+    pub fn write_now(&mut self, doc: &Document, drafts: Drafts<'_>, now: Instant) -> Result<(), String> {
+        self.last_check = Some(now);
+        match drafts {
+            Some(map) => self.write_if_changed(doc, &map()),
+            None => self.write_if_changed(doc, &doc.map),
+        }
+    }
+
+    /// `map` is `doc`'s, with what is typed over it.
+    fn write_if_changed(&mut self, doc: &Document, map: &MindMap) -> Result<(), String> {
+        let json = localmindmap_io::to_json(map).map_err(|e| e.to_string())?;
         if self.written.as_ref().is_some_and(|(path, disk, last)| *path == doc.path && *disk == doc.disk && *last == json) {
             return Ok(());
         }
-        self.store.write_copy(&doc.map, doc.path.as_deref(), doc.disk, now_secs()).map_err(|e| e.to_string())?;
+        self.store.write_copy(map, doc.path.as_deref(), doc.disk, now_secs()).map_err(|e| e.to_string())?;
         self.written = Some((doc.path.clone(), doc.disk, json));
         Ok(())
     }
@@ -111,6 +139,12 @@ impl Recovery {
     /// The window closed normally: this window's copy and its lock go.
     pub fn close(self) -> std::io::Result<()> {
         self.store.close()
+    }
+
+    /// The process is going away with unsaved work: the copy stays, and the next start offers it (the lock goes with
+    /// the process).
+    pub fn leave(self) {
+        log::info!("recovery: the copy of the unsaved map stays for the next start");
     }
 
     /// This window's copy, written or not.
@@ -137,7 +171,6 @@ pub fn age(taken_at: u64, now: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use localmindmap_model::MindMap;
 
     fn scratch(tag: &str) -> PathBuf {
         crate::scratch::folder(tag).join("recovery")
@@ -162,8 +195,8 @@ mod tests {
         let root = scratch("clean");
         let (mut recovery, _) = Recovery::start(root.clone()).expect("start");
         let now = Instant::now();
-        assert_eq!(recovery.tick(&doc(false), now), Ok(None));
-        assert_eq!(recovery.tick(&doc(false), now + INTERVAL * 3), Ok(None));
+        assert_eq!(recovery.tick(&doc(false), None, now), Ok(None));
+        assert_eq!(recovery.tick(&doc(false), None, now + INTERVAL * 3), Ok(None));
         assert!(!recovery.own_copy().exists());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -174,7 +207,7 @@ mod tests {
         let (mut recovery, _) = Recovery::start(root.clone()).expect("start");
         let mut map = doc(false);
         edit(&mut map, "first");
-        assert_eq!(recovery.tick(&map, Instant::now()), Ok(Some(INTERVAL)));
+        assert_eq!(recovery.tick(&map, None, Instant::now()), Ok(Some(INTERVAL)));
         let text = std::fs::read_to_string(recovery.own_copy()).expect("a copy");
         assert!(text.contains("first"), "{text}");
         let _ = std::fs::remove_dir_all(&root);
@@ -187,21 +220,79 @@ mod tests {
         let mut map = doc(false);
         let start = Instant::now();
         edit(&mut map, "one");
-        recovery.tick(&map, start).expect("tick");
+        recovery.tick(&map, None, start).expect("tick");
         edit(&mut map, "two");
-        let wait = recovery.tick(&map, start + Duration::from_secs(10)).expect("tick");
+        let wait = recovery.tick(&map, None, start + Duration::from_secs(10)).expect("tick");
         assert_eq!(wait, Some(Duration::from_secs(20)), "the next look is when the interval ends");
         assert!(!std::fs::read_to_string(recovery.own_copy()).expect("copy").contains("two"), "not yet");
-        recovery.tick(&map, start + INTERVAL).expect("tick");
+        recovery.tick(&map, None, start + INTERVAL).expect("tick");
         assert!(std::fs::read_to_string(recovery.own_copy()).expect("copy").contains("two"));
 
         // Nothing changed: the file is not touched again.
         let before = modified(&recovery);
         std::fs::remove_file(recovery.own_copy()).expect("remove to detect a rewrite");
-        recovery.tick(&map, start + INTERVAL * 2).expect("tick");
+        recovery.tick(&map, None, start + INTERVAL * 2).expect("tick");
         assert!(before.is_some());
         assert!(!recovery.own_copy().exists(), "an unchanged map is not written again");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What is typed in a field is a change like another, over a clean map too: copied, kept in step, and gone when it is
+    /// given up. The document itself is not touched.
+    #[test]
+    fn what_is_typed_in_a_field_is_copied_until_it_is_given_up() {
+        let root = scratch("drafts");
+        let (mut recovery, _) = Recovery::start(root).expect("start");
+        let (clean, start) = (doc(false), Instant::now());
+        let typed = |words: &str| {
+            let mut map = clean.map.clone();
+            let id = map.root_id().map(str::to_string).unwrap_or_default();
+            map.set_text(&id, words);
+            move || map.clone()
+        };
+        let copy = |recovery: &Recovery| std::fs::read_to_string(recovery.own_copy()).unwrap_or_default();
+        assert_eq!(recovery.tick(&clean, Some(&typed("half a")), start), Ok(Some(INTERVAL)));
+        assert!(copy(&recovery).contains("half a"));
+        assert_eq!(recovery.tick(&clean, Some(&typed("half a word")), start + INTERVAL), Ok(Some(INTERVAL)));
+        assert!(copy(&recovery).contains("half a word"));
+        assert_eq!(recovery.tick(&clean, None, start + INTERVAL), Ok(None));
+        assert!(!recovery.own_copy().exists());
+    }
+
+    /// A copy that could not be deleted when the map was saved is tried again: left there, it would be offered as lost
+    /// work at the next start.
+    #[test]
+    fn a_copy_that_could_not_be_deleted_is_deleted_later() {
+        let root = scratch("clear-again");
+        let (mut recovery, _) = Recovery::start(root).expect("start");
+        let start = Instant::now();
+        recovery.tick(&doc(true), None, start).expect("tick");
+        // A folder with something in it, in the place of the copy: no system deletes it as a file.
+        let copy = recovery.own_copy();
+        std::fs::remove_file(&copy).expect("the copy");
+        std::fs::create_dir_all(copy.join("in the way")).expect("a folder");
+        assert_eq!(recovery.tick(&doc(false), None, start), Ok(Some(INTERVAL)));
+        assert_eq!(recovery.tick(&doc(false), None, start + INTERVAL / 2), Ok(Some(INTERVAL / 2)), "not at every frame");
+        std::fs::remove_dir_all(&copy).expect("the folder goes");
+        std::fs::write(&copy, "the copy again").expect("a file");
+        assert_eq!(recovery.tick(&doc(false), None, start + INTERVAL), Ok(None));
+        assert!(!copy.exists());
+    }
+
+    /// The end of a Windows session: the copy is written at once, whatever the interval, and stays for the next start.
+    #[test]
+    fn a_copy_left_at_the_end_of_the_session_is_found_by_the_next_start() {
+        let root = scratch("leave");
+        let (mut recovery, _) = Recovery::start(root.clone()).expect("start");
+        let (mut map, start) = (doc(false), Instant::now());
+        edit(&mut map, "one");
+        recovery.tick(&map, None, start).expect("tick");
+        edit(&mut map, "two");
+        recovery.write_now(&map, None, start).expect("written");
+        recovery.leave();
+        let (_, scan) = Recovery::start(root).expect("start");
+        assert_eq!(scan.found.len(), 1);
+        assert_eq!(scan.found[0].map, map.map);
     }
 
     #[test]
@@ -210,16 +301,16 @@ mod tests {
         let (mut recovery, _) = Recovery::start(root.clone()).expect("start");
         let mut map = doc(false);
         edit(&mut map, "work");
-        recovery.tick(&map, Instant::now()).expect("tick");
+        recovery.tick(&map, None, Instant::now()).expect("tick");
         assert!(recovery.own_copy().exists());
         let target = root.join("saved.tmind");
         map.save(&target).expect("save");
-        assert_eq!(recovery.tick(&map, Instant::now()), Ok(None));
+        assert_eq!(recovery.tick(&map, None, Instant::now()), Ok(None));
         assert!(!recovery.own_copy().exists(), "a saved map has no copy");
 
         // Dirty again after the save: copied at once, with the file it now has.
         edit(&mut map, "more");
-        recovery.tick(&map, Instant::now()).expect("tick");
+        recovery.tick(&map, None, Instant::now()).expect("tick");
         let text = std::fs::read_to_string(recovery.own_copy()).expect("copy");
         assert!(text.contains("saved.tmind"), "{text}");
         let _ = std::fs::remove_dir_all(&root);
@@ -231,7 +322,7 @@ mod tests {
         let (mut recovery, _) = Recovery::start(root.clone()).expect("start");
         let mut map = doc(false);
         edit(&mut map, "discarded");
-        recovery.tick(&map, Instant::now()).expect("tick");
+        recovery.tick(&map, None, Instant::now()).expect("tick");
         recovery.close().expect("close");
         let left: Vec<_> = std::fs::read_dir(&root).expect("list").flatten().map(|e| e.file_name()).collect();
         assert!(left.is_empty(), "{left:?}");
