@@ -551,6 +551,11 @@ fn dont_save_with_text_in_a_field_is_asked_once() {
         h.run_steps(3);
         // The clock of `updatedAt` goes on while the person looks for the file.
         std::thread::sleep(Duration::from_millis(5));
+        if !note {
+            // A click on the map behind the dialog closes the field, which puts in the map the text already let go.
+            h.state_mut().editor_mut().commit_edit();
+            assert!(h.state().editor.doc.dirty);
+        }
         h.state().pickers_for_test().answer_for_test(Some(other.clone()));
         h.run_steps(3);
         assert!(!h.state().replace_confirming(), "asked again, a note: {note}");
