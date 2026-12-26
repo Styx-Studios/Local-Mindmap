@@ -815,13 +815,14 @@ impl LocalApp {
             return;
         }
         // Ctrl+K also closes the palette. While it is open, or with a window of the map's or of the AI's open, the file
-        // commands wait too, but for the save of a note being written.
+        // commands wait too, but for the saves: of a note being written, and beside the Help, which lists them.
         if (self.palette.is_open() || !self.editor.window_open()) && craft_palette::Palette::shortcut_pressed(ctx) {
             self.palette.toggle();
             return;
         }
-        let note = self.editor.note.is_some();
-        if self.palette.is_open() || (self.editor.window_open() && !note) {
+        let window = self.editor.window_open();
+        let saves = self.editor.note.is_some() || (self.editor.help_open && self.editor.move_to.is_none() && !self.editor.ai.window_open());
+        if self.palette.is_open() || (window && !saves) {
             return;
         }
         let (new, open, save, save_as) = ctx.input(|i| {
@@ -833,10 +834,10 @@ impl LocalApp {
                 command && i.key_pressed(egui::Key::S) && i.modifiers.shift,
             )
         });
-        if new && !note {
+        if new && !window {
             self.new_map();
         }
-        if open && !note {
+        if open && !window {
             self.ask_open(ctx);
         }
         if save_as {
