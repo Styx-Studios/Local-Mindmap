@@ -1185,8 +1185,13 @@ impl LocalApp {
     /// those edits were already let go ("Don't save" before the picker), it asks first, as a dropped
     /// file does.
     fn open_picked(&mut self, ctx: &egui::Context, path: PathBuf) {
-        let agreed = self.open_over.take();
-        if self.editor.is_unsaved() && agreed.as_ref() != Some(&self.editor.map_with_drafts()) {
+        // By what the map says: a field that closed behind the picker may have moved its `updatedAt` alone.
+        let let_go = self.open_over.take().is_some_and(|mut agreed| {
+            let now = self.editor.map_with_drafts();
+            agreed.updated_at = now.updated_at;
+            agreed == now
+        });
+        if self.editor.is_unsaved() && !let_go {
             self.replace_map(Some(ctx), Replace::Path(path));
         } else {
             self.open_path(path);

@@ -284,6 +284,28 @@ fn the_end_of_the_session_keeps_what_is_still_in_a_field() {
     }
 }
 
+/// The same text a moment later is the same copy: the second phase, and the look of every 30 seconds, write nothing.
+#[test]
+fn a_copy_with_the_same_text_in_a_field_is_not_written_again() {
+    let root = scratch("session-again");
+    let (mut window, _) = window_with_a_file(&root);
+    let id = root_id(&window);
+    window.editor_mut().begin_edit(&id);
+    window.editor_mut().editing.as_mut().expect("the field").draft = "typed in the card".into();
+    window.editor_mut().open_note(&id);
+    window.editor_mut().note.as_mut().expect("the note").draft = "typed in the note".into();
+    let first = window.editor.map_with_drafts();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert_eq!(window.editor.map_with_drafts(), first);
+
+    window.before_the_session_ends(Query);
+    let copy = window.own_copy_for_test().expect("a session");
+    std::fs::remove_file(&copy).expect("the copy, gone to see whether it is written again");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    window.before_the_session_ends(Ending);
+    assert!(!copy.exists(), "written again");
+}
+
 /// A card whose text was cleared keeps the one it has, as when Enter confirms it.
 #[test]
 fn an_empty_card_is_not_a_change_at_the_end_of_the_session() {

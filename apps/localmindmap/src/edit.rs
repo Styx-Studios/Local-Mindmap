@@ -391,6 +391,8 @@ impl Editor {
         if let Some((node, note)) = self.typed_note() {
             map.set_note(&node, note);
         }
+        // Not the time of this call: the same text is the same map, whenever it is asked for.
+        map.updated_at = self.doc.map.updated_at;
         map
     }
 

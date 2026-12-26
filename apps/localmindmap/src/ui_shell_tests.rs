@@ -405,6 +405,32 @@ fn closing_with_text_in_a_field_asks() {
     assert!(!h.state().close_confirming(), "nothing was changed");
 }
 
+/// "Don't save" lets go of what is typed too, and is asked once: the file picked a moment later opens.
+#[test]
+fn dont_save_with_text_in_a_field_is_asked_once() {
+    let other = map_file();
+    localmindmap_io::save(&localmindmap_model::MindMap::new("Other", "Other"), &other).expect("the other map");
+    for note in [true, false] {
+        let mut h = harness(app(&map_file(), false));
+        if note {
+            type_in_the_note(&mut h, "half a note");
+        } else {
+            type_in_the_card(&mut h, "half a card");
+        }
+        let ctx = h.ctx.clone();
+        h.state_mut().run_command(&ctx, "file.open");
+        h.run_steps(3);
+        h.get_by_label("Don't save").click();
+        h.run_steps(3);
+        // The clock of `updatedAt` goes on while the person looks for the file.
+        std::thread::sleep(Duration::from_millis(5));
+        h.state().pickers_for_test().answer_for_test(Some(other.clone()));
+        h.run_steps(3);
+        assert!(!h.state().replace_confirming(), "asked again, a note: {note}");
+        assert_eq!(h.state().editor.doc.map.title(), "Other");
+    }
+}
+
 // ---- an update waits for what it would cut ------------------------------------------------------
 
 /// One turn of the update card, with `answer` in the place of the real card's. Returns what the card was told about
