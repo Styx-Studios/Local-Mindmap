@@ -244,7 +244,11 @@ fn the_end_of_the_session_keeps_the_unsaved_map_for_the_next_start() {
         }
         drop(window);
         assert_eq!(std::fs::read(&file).expect("the file"), on_disk, "{phases:?}: the map's file was written");
-        assert_eq!(recovered(&root), Some(unsaved), "{phases:?} {exits}");
+        let mut back = recovered(&root).expect("a copy");
+        // The recovery is a change of its own: the copy may have text that was in no map yet.
+        assert!(back.updated_at > unsaved.updated_at, "{:?}", back.updated_at);
+        back.updated_at = unsaved.updated_at;
+        assert_eq!(back, unsaved, "{phases:?} {exits}");
     }
 }
 

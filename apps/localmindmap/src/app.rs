@@ -258,6 +258,8 @@ impl LocalApp {
         // The stamp the crashed window had of the file comes along: the next save checks the file
         // against it, as that window would have.
         self.editor.replace(Document { map: found.map, path: found.path, dirty: true, disk: found.disk });
+        // The copy keeps the time of the last edit in the map, and may have text typed after it.
+        self.editor.doc.map.updated_at = Some(localmindmap_model::now_ms());
         self.pending = None;
         let Some(store) = &mut self.recovery else {
             self.offers.clear();
