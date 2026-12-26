@@ -124,7 +124,9 @@ fn a_real_file_from_the_original_app_opens_and_lays_out() {
 /// Opening a file that is not a map says why instead of showing an empty canvas.
 #[test]
 fn a_file_that_is_not_a_map_is_an_error() {
-    let path = std::env::temp_dir().join(format!("localmindmap-not-a-map-{}.tmind", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("localmindmap-not-a-map-{}-{n}.tmind", std::process::id()));
     std::fs::write(&path, "<html>não é um mapa</html>").expect("write");
     let loaded = map_io::load(&path);
     // Before anything can fail: the file never stays behind.

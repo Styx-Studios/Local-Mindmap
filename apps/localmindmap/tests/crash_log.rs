@@ -19,8 +19,11 @@ struct Home(PathBuf);
 
 impl Home {
     fn new(tag: &str) -> Self {
+        // The clock alone is not enough: two tests that run together may read the same instant.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("localmindmap-crashlog-{tag}-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("localmindmap-crashlog-{tag}-{}-{n}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch");
         Self(dir)
     }

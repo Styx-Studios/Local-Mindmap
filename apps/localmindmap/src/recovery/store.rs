@@ -20,6 +20,10 @@
 //! counter, is weighed by its time. A copy that cannot be read is renamed
 //! aside (`<id>.recovery.unreadable`, or `.unreadable.<k>` when that name is taken: never over an
 //! earlier one) and reported once, never deleted: it may still hold the user's work.
+//!
+//! A file that another program holds for a moment (an antivirus reading what was just written) is waited for
+//! ([`localmindmap_io::held`]): refused at once, a good copy would be set aside as unreadable, and the copy or the lock
+//! of a window that closed normally would stay behind.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -27,7 +31,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use localmindmap_io::Stamp;
+use localmindmap_io::{Stamp, held};
 use localmindmap_model::MindMap;
 use serde::{Deserialize, Serialize};
 
@@ -137,7 +141,7 @@ impl Store {
         // belongs to the file, not the name).
         let new = root.join(format!("{id}.{LOCK_EXT}{LOCK_NEW}"));
         let own = private_file(&new, true)?;
-        let locked = own.try_lock().map_err(io::Error::other).and_then(|()| fs::rename(&new, root.join(format!("{id}.{LOCK_EXT}"))));
+        let locked = own.try_lock().map_err(io::Error::other).and_then(|()| held::rename(&new, &root.join(format!("{id}.{LOCK_EXT}"))));
         if let Err(e) = locked {
             drop(own);
             remove_quietly(&new);
@@ -303,7 +307,7 @@ impl Store {
             }
         };
         if promote {
-            if let Err(e) = fs::rename(&newest_path, &copy_path) {
+            if let Err(e) = held::rename(&newest_path, &copy_path) {
                 log::warn!("recovery: {} could not take the copy's place: {e}", newest_path.display());
                 return false;
             }
@@ -384,7 +388,7 @@ impl Store {
             file.write_all(&bytes)?;
             file.sync_all()?;
             drop(file);
-            fs::rename(&temp, self.copy_path(&self.id))
+            held::rename(&temp, &self.copy_path(&self.id))
         })();
         if written.is_err() {
             remove_quietly(&temp);
@@ -491,7 +495,7 @@ fn read_copy(path: &Path) -> Result<CopyIn, Unread> {
         return Err(Unread::Other("the copy is too large".into()));
     }
     let mut bytes = Vec::new();
-    File::open(path).and_then(|f| f.take(MAX_COPY_BYTES + 1).read_to_end(&mut bytes)).map_err(|e| Unread::Other(e.to_string()))?;
+    held::open(path).and_then(|f| f.take(MAX_COPY_BYTES + 1).read_to_end(&mut bytes)).map_err(|e| Unread::Other(e.to_string()))?;
     // Bytes, not text: a write cut inside a character is a cut write too, not a reading error.
     let copy: CopyIn = serde_json::from_slice(&bytes).map_err(|e| match e.classify() {
         serde_json::error::Category::Syntax | serde_json::error::Category::Eof => Unread::Cut(e.to_string()),
@@ -512,19 +516,19 @@ fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     match fs::hard_link(from, to) {
         // The old name has to go too; when it cannot (another program holds the file without sharing
         // it for delete), the new name goes back, so the next start does not add one more.
-        Ok(()) => fs::remove_file(from).inspect_err(|_| {
+        Ok(()) => held::remove_file(from).inspect_err(|_| {
             if let Err(e) = fs::remove_file(to) {
                 log::warn!("recovery: {} could not be undone: {e}; the copy now has two names", to.display());
             }
         }),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
         Err(_) if fs::symlink_metadata(to).is_ok() => Err(io::ErrorKind::AlreadyExists.into()),
-        Err(_) => fs::rename(from, to),
+        Err(_) => held::rename(from, to),
     }
 }
 
 fn remove_if_there(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
+    match held::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -610,6 +614,34 @@ mod tests {
         assert_eq!(found.path.as_deref(), Some(original.as_path()));
         assert_eq!(found.taken_at, 1_700_000_000);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// An antivirus or an indexer opens the files of the session for a moment, right after they are written: the copy is
+    /// replaced and the session closed all the same.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_stops_neither_the_copy_nor_the_close() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_READ_AND_WRITE: u32 = 1 | 2;
+        let root = scratch("held");
+        let store = Store::open(root.clone()).expect("open");
+        store.write(&map("One"), None, 1).expect("write");
+        // Well under the half second that a file is waited for.
+        let hold = |path: PathBuf| {
+            let held = File::options().read(true).share_mode(SHARE_READ_AND_WRITE).open(&path).expect("held");
+            assert!(fs::remove_file(&path).is_err(), "the file is not held");
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                drop(held);
+            })
+        };
+        let holder = hold(store.own_copy());
+        store.write(&map("Two"), None, 2).expect("written over a copy that was held");
+        holder.join().expect("the holder");
+        let holder = hold(store.own_copy());
+        store.close().expect("closed with a copy that was held");
+        holder.join().expect("the holder");
+        assert_eq!(names(&root), Vec::<String>::new());
     }
 
     #[test]

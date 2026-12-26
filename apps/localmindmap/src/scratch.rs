@@ -30,7 +30,19 @@ fn next() -> usize {
 }
 
 thread_local! {
-    static ROOT: Root = Root(std::env::temp_dir().join(format!("localmindmap-test-{}-{}", std::process::id(), next())));
+    static ROOT: Root = Root(new_root());
+}
+
+fn new_root() -> PathBuf {
+    loop {
+        let root = std::env::temp_dir().join(format!("localmindmap-test-{}-{}", std::process::id(), next()));
+        match std::fs::create_dir(&root) {
+            Ok(()) => return root,
+            // Left by an earlier run whose process had the same number.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("{}: {error}", root.display()),
+        }
+    }
 }
 
 /// An empty folder that no other call gets.
@@ -38,6 +50,15 @@ pub fn folder(name: &str) -> PathBuf {
     let folder = ROOT.with(|root| root.0.join(format!("{name}-{}", next())));
     std::fs::create_dir_all(&folder).expect("a folder for the test");
     folder
+}
+
+/// The same name twice is two folders, in one test and in tests that run together.
+#[test]
+fn every_call_has_a_folder_of_its_own() {
+    let mut all: Vec<PathBuf> = (0..8).map(|_| std::thread::spawn(|| folder("same"))).map(|t| t.join().expect("a folder")).collect();
+    all.extend([folder("same"), folder("same")]);
+    let different: std::collections::HashSet<_> = all.iter().collect();
+    assert_eq!(different.len(), all.len());
 }
 
 /// What a test makes goes with it, also when it fails.

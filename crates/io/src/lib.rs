@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 use localmindmap_model::MindMap;
 
+pub mod held;
+
 /// The extension of a mind map file, without the dot.
 pub const EXTENSION: &str = "tmind";
 
@@ -210,9 +212,9 @@ fn write_temp(bytes: &[u8], path: &Path) -> Result<PathBuf, Error> {
 
 /// Renames the sibling file over `path`. `rename` replaces an existing file on both Windows
 /// (MoveFileEx with MOVEFILE_REPLACE_EXISTING) and Unix, and it is the only step the user can
-/// perceive either way.
+/// perceive either way. A file another program holds for a moment is waited for ([`held`]).
 fn commit(temp: &Path, path: &Path) -> Result<(), Error> {
-    match std::fs::rename(temp, path) {
+    match held::rename(temp, path) {
         Ok(()) => Ok(()),
         Err(e) => {
             let _ = std::fs::remove_file(temp);
@@ -335,7 +337,7 @@ mod tests {
     }
 
     /// A scratch folder of one test, removed when the test ends, also when it fails.
-    struct Scratch(PathBuf);
+    pub(crate) struct Scratch(PathBuf);
 
     impl std::ops::Deref for Scratch {
         type Target = Path;
@@ -360,10 +362,25 @@ mod tests {
         }
     }
 
-    fn scratch(tag: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!("localmindmap-io-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch");
-        Scratch(dir)
+    /// One for each call, also of the same name in the same process: `cargo test` runs the tests of a program together.
+    pub(crate) fn scratch(tag: &str) -> Scratch {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("localmindmap-io-{tag}-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Scratch(dir),
+                // Left by an earlier run whose process had the same number.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        }
+    }
+
+    #[test]
+    fn every_scratch_folder_is_another_one() {
+        let (one, other) = (scratch("twice"), scratch("twice"));
+        assert!(one.is_dir() && other.is_dir() && one.0 != other.0);
     }
 
     fn temp_files(dir: &Path) -> Vec<String> {
