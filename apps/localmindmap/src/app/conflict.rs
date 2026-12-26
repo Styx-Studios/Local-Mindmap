@@ -1,7 +1,7 @@
 //! Saving over a file another program changed.
 //!
-//! What is typed in a card and not confirmed yet is confirmed first: it is part of what is saved (and
-//! of what the dialog asks about).
+//! What is typed in a card or a note and not confirmed yet is confirmed first: it is part of what is
+//! saved (and of what the dialog asks about). The card's field closes; the note's window stays open.
 //!
 //! Every save to the map's own file goes through [`LocalApp::save_own`]: Save (the menu, the toolbar,
 //! `Ctrl+S`, the palette), and the Save of the unsaved-changes prompt before a close, a New map, an Open

@@ -84,14 +84,38 @@ pub struct Editor {
     /// The map area of the last frame (the chat panel and the canvas): what is drawn over it
     /// takes the keyboard away from the map, what is drawn outside it does not.
     area: Rect,
-    /// Something drawn over the map has the keyboard (the window's palette, Settings, About, the
-    /// unsaved-changes prompt, the file-changed dialog, the update prompt):
-    /// the map's own keys stay off until the window clears it. Set by the window every frame,
-    /// before `ui`.
-    pub keys_suspended: bool,
+    /// What of the window's is open over the map or beside it. Set by the window every frame, before `ui`.
+    pub in_front: InFront,
+    /// The Esc of this frame closed the card's field or the card's menu: it is not a window's too. Cleared by the
+    /// window every frame, before `ui`.
+    pub escape_used: bool,
     /// The window holds the map still (a dialog asks about saving it): the AI's answers wait in
     /// their channel and are applied once it is released.
     pub hold_map: bool,
+}
+
+/// What of the window's is in front of the map, and so which keys the editor still has. (The editor's own windows, the
+/// note, "Move to…" and Help, are not in here: it knows them.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InFront {
+    /// Nothing: every key is the editor's.
+    #[default]
+    Nothing,
+    /// The Settings or the About, windows beside the map: the map takes no key, but a card's field that has the
+    /// keyboard and an open card menu keep theirs.
+    Window,
+    /// The command palette: no key is the editor's.
+    Palette,
+    /// A question or another modal: no key is the editor's, and a field that loses the keyboard to it was not left by
+    /// the person.
+    Modal,
+}
+
+impl InFront {
+    /// Whether a card's field and the card menu keep their Enter and Esc.
+    fn leaves_the_fields_alone(self) -> bool {
+        matches!(self, Self::Nothing | Self::Window)
+    }
 }
 
 /// The inline text field over a card.
@@ -102,6 +126,8 @@ pub struct Editing {
     focus_requested: bool,
     /// An IME composition is on: Enter belongs to the candidate list, not to the commit.
     composing: bool,
+    /// A modal took the keyboard from the field, which gets it back when the modal goes.
+    interrupted: bool,
 }
 
 /// The card menu: which node and where it opened.
@@ -151,7 +177,8 @@ impl Editor {
             arrow_on_canvas: false,
             map_widgets: [Id::NULL; 2],
             area: Rect::NOTHING,
-            keys_suspended: false,
+            in_front: InFront::default(),
+            escape_used: false,
             hold_map: false,
         }
     }
@@ -337,7 +364,8 @@ impl Editor {
 
     pub fn begin_edit(&mut self, node: &str) {
         let Some(target) = self.doc.map.node(node) else { return };
-        self.editing = Some(Editing { node: node.to_string(), draft: target.text.clone(), focus_requested: false, composing: false });
+        self.editing =
+            Some(Editing { node: node.to_string(), draft: target.text.clone(), focus_requested: false, composing: false, interrupted: false });
         self.menu = None;
     }
 
@@ -420,6 +448,8 @@ impl Editor {
         self.menu = None;
     }
 
+    /// One step back. It closes the fields, so what is typed in them goes in the history first: it is the step undone,
+    /// and Redo brings it back.
     pub fn undo(&mut self) {
         self.settle_drafts();
         let current = self.doc.map.clone();
@@ -433,6 +463,7 @@ impl Editor {
         }
     }
 
+    /// One step forward. What is typed in a field goes in the map first, as an edit; after an edit nothing is left to redo.
     pub fn redo(&mut self) {
         self.settle_drafts();
         let current = self.doc.map.clone();
@@ -651,8 +682,9 @@ impl Editor {
     /// Escape: the map commands must not see the key that closed the field.
     fn inline_editor(&mut self, ctx: &Context, keys: KeysThisFrame) -> bool {
         let Some(mut editing) = self.editing.take() else { return false };
-        // Under a card or a dialog of the window the Enter and the Esc are not the field's.
-        let keys = if self.keys_suspended { KeysThisFrame::default() } else { keys };
+        // Under a modal or the palette the Enter and the Esc are not the field's.
+        let keys = if self.in_front.leaves_the_fields_alone() { keys } else { KeysThisFrame::default() };
+        let under_a_modal = self.in_front == InFront::Modal;
         editing.track_ime(ctx);
         let Some(node) = self.doc.map.node(&editing.node) else { return true };
         let layout = layout_tree(&self.doc.map.nodes);
@@ -703,7 +735,13 @@ impl Editor {
                             state.store(ui.ctx(), response.id);
                             editing.focus_requested = true;
                         }
-                        if response.lost_focus() {
+                        // Leaving the field confirms the text. A modal that takes the keyboard (or whose Esc, in
+                        // egui, takes it from any widget) is not leaving it: the field waits, and goes on as it was.
+                        if under_a_modal {
+                            editing.interrupted |= !response.has_focus();
+                        } else if std::mem::take(&mut editing.interrupted) {
+                            response.request_focus();
+                        } else if response.lost_focus() {
                             commit = true;
                         }
                         if keys.escape {
@@ -720,6 +758,7 @@ impl Editor {
         let _ = area;
 
         if cancel {
+            self.escape_used = true;
             self.editing = Some(editing);
             self.cancel_edit();
             return true;
@@ -789,9 +828,9 @@ impl Editor {
         // kept on the canvas by its focus filter). With any other holder the family stays off,
         // not only Ctrl+Enter: Backspace/Delete would delete the selected card, Enter would
         // create a sibling, Tab a child, and the arrows, undo and Ctrl+Enter would all act on the
-        // map. `keys_suspended` covers what the map cannot see: the window's palette and windows,
+        // map. `in_front` covers what the map cannot see: the window's palette and windows,
         // drawn after it.
-        if self.keys_suspended || !self.map_owns_keyboard() {
+        if self.in_front != InFront::Nothing || !self.map_owns_keyboard() {
             return;
         }
         let command = modifiers_of(ctx, |m| m.command);
@@ -974,7 +1013,8 @@ impl Editor {
         // A click anywhere else, or Escape, closes the menu (a menu that stays open hides the map).
         let rect = area.response.rect;
         let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)));
-        let escape = !self.keys_suspended && ctx.input(|i| i.key_pressed(Key::Escape));
+        let escape = self.in_front.leaves_the_fields_alone() && ctx.input(|i| i.key_pressed(Key::Escape));
+        self.escape_used |= escape;
         if outside || escape {
             self.menu = None;
         }

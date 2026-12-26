@@ -24,8 +24,9 @@ changed in each version.
   run on the same port replaces it. A token that cannot be set up, an option the app does not have or a second
   path stops the start with a message on stderr, which the Windows build (a GUI program) does not show.
 - **An update waits for work in progress.** Unsaved changes, a question or a file dialog that is open, an answer of
-  the AI and a reply to an agent (10 seconds at most) keep it from closing the app. A question typed in the chat and
-  not sent, or a topic in the Generate dialog, does not, and is lost with the window, as when it is closed.
+  the AI and a reply to an agent (10 seconds at most) keep it from closing the app. What is typed in
+  an AI window and not sent or saved (a question in the chat, a topic in Generate map, an instruction in Rewrite, the
+  Connections form) does not, and is lost with the window, as when it is closed.
 - **`run`, `commands` and `mcp` take only arguments that are valid text.** The window opens a file whose name is not.
 - **No reload of a file changed by another program.** A save notices the change and asks before writing over
   it, but the window neither shows the change when it happens nor reloads the file.

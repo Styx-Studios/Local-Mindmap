@@ -95,20 +95,31 @@ changing anything:** the rules below are the summary, not the whole.
   changes, text still in a card or a note, a question on the screen, a file dialog, an answer of the AI, a reply of
   the control channel (10 seconds at most).
 - **Text still in a field** is asked of the editor: `is_unsaved()` (not `doc.dirty`) before closing or replacing the
-  map, `settle_drafts()` before writing or exporting it, `map_with_drafts()` for a copy that leaves the fields alone.
+  map, `settle_drafts()` before writing or exporting it and before an undo or a redo, `map_with_drafts()` for a copy
+  that leaves the fields alone (it keeps the map's `updatedAt`, so the same text gives the same map). An agent's
+  `file.save`, `edit.undo` and `edit.redo` settle them as well; its `file.export.*` only reads the map, and leaves out
+  what is still in a field.
 - **The end of a Windows session** (`before_the_session_ends`): the recovery copy is written on `Query` and again on
   `Ending`, with the text still in a field, and stays for the next start; never the `.tmind`. No dialog, no wait on a
-  thread, no panic, and nothing on the screen changes, since the session may not end (`Cancelled`).
+  thread, no panic, and nothing on the screen changes, since the session may not end (`Cancelled`). Windows gives
+  about 5 seconds for everything together, and the waits for a file that another program holds add up to 2 seconds at
+  most: in each phase, half a second to replace the copy and, only when that fails, half a second to delete the
+  temporary file. A choice of the settings that is still pending gets one try in the whole session end, with no wait
+  and no message.
 - **Keyboard:** what is in front has it. `LocalApp::covered` (a modal, by egui's `top_modal_layer()`, a question, the
-  Settings or the About) stops the file keys, the palette's `Ctrl+K`, the dropped files and, through
-  `Editor::keys_suspended`, every key of the map, of the card's field and of the card menu. A new shortcut goes after
-  that check and into `src/ui_shell_tests.rs`.
+  Settings or the About) stops the file keys, the palette's `Ctrl+K` and the dropped files; `Editor::in_front` tells the
+  editor the same, and no key is the map's then. A card's field and the card menu lose their Enter and Esc only to a
+  modal, a question or the palette: beside the Settings and the About, which are not modal, they keep them. A field
+  whose keyboard a modal takes is neither confirmed nor given up, and gets it back when the modal goes. A new shortcut
+  goes after the check of `covered` and into `src/ui_shell_tests.rs`.
 - **`prefs.json`** is written by `prefs::Store`: only what changed in this window, over what the file has now, under
   `prefs.lock`. What this version does not know in the file (a field, a theme, a language) stays there until that
-  choice is changed, and a file that is not JSON is copied to `prefs.unreadable.json` first. A failed save is told
-  once, stays pending and is tried by the next one and at the end of the session.
+  choice is changed, and a file that is not JSON is copied to `prefs.unreadable.json` first. The new file is synced to
+  the disk before it takes the place of the old one. A failed save is told once, stays pending and is tried by the next
+  one and at the end of the session.
 - **A file another program holds for a moment** (an antivirus, an indexer) is waited for by `localmindmap_io::held`
-  (half a second at most, Windows only): the rename of a save, and the recovery folder's renames and deletions.
+  (half a second at most, Windows only): the rename of a save, the reading of `prefs.json`, and the recovery folder's
+  reads, renames and deletions.
 
 ## Structure
 - `apps/localmindmap` — the app: `main.rs` (args, icon, window), `app.rs` (menus, toolbar, About with

@@ -293,7 +293,7 @@ impl LocalApp {
         let editor = &self.editor;
         let with_drafts = || editor.map_with_drafts();
         let drafts: recovery::Drafts<'_> = if editor.has_typed_draft() { Some(&with_drafts) } else { None };
-        match store.tick(&editor.doc, drafts, Instant::now()) {
+        match store.tick(&editor.doc, drafts, now) {
             Ok(wake) => {
                 // Most looks write nothing, and say nothing about the next copy.
                 if !store.is_failing() {
@@ -570,7 +570,9 @@ impl LocalApp {
         // A save may have put the file-changed dialog up in this frame (the toolbar's Save): the map
         // then takes no key, no click and no AI answer until it is answered (see `conflict.rs`).
         let held = self.conflict.is_some();
-        self.editor.keys_suspended |= held;
+        if held {
+            self.editor.in_front = edit::InFront::Modal;
+        }
         self.editor.hold_map = held;
         ui.add_enabled_ui(!held, |ui| self.editor.ui(ui));
     }
@@ -799,12 +801,30 @@ impl LocalApp {
         self.conflict.is_some() || self.close.is_confirming() || self.replace.is_some() || !self.offers.is_empty()
     }
 
-    /// Whether a card or a dialog is over the window: the update card or another modal, a question of the window's, the
-    /// Settings or the About. The keyboard and the files dropped are not for what is behind it.
-    fn covered(&self, ctx: &egui::Context) -> bool {
+    /// Whether the update card or another modal, or a question of the window's, is over everything.
+    fn under_a_modal(&self, ctx: &egui::Context) -> bool {
         // egui knows the modal of the last frame; `craft-update` keeps the keys of its card by itself, and this doesn't
         // count on it. The progress of an update is a strip in the corner, not modal, and covers nothing.
-        ctx.memory(|memory| memory.top_modal_layer()).is_some() || self.asking() || self.settings_open || self.about_open
+        ctx.memory(|memory| memory.top_modal_layer()).is_some() || self.asking()
+    }
+
+    /// Whether a card or a dialog is over the window: a modal, a question of the window's, the Settings or the About.
+    /// The window's keys and the files dropped are not for what is behind it.
+    fn covered(&self, ctx: &egui::Context) -> bool {
+        self.under_a_modal(ctx) || self.settings_open || self.about_open
+    }
+
+    /// What the editor has in front of it this frame.
+    fn in_front(&self, ctx: &egui::Context) -> edit::InFront {
+        if self.under_a_modal(ctx) {
+            edit::InFront::Modal
+        } else if self.palette.is_open() {
+            edit::InFront::Palette
+        } else if self.settings_open || self.about_open {
+            edit::InFront::Window
+        } else {
+            edit::InFront::Nothing
+        }
     }
 
     /// The file commands. The map's own keys (arrows, Tab, Enter, undo) are the editor's. Behind a card or a dialog
@@ -961,11 +981,11 @@ impl LocalApp {
     /// is the palette's, which is drawn after and closes itself), a modal is over it (the update card's Esc is
     /// the card's), or a popup was open when the
     /// window started being drawn (`popup_was_open`: the Esc that closes a dropdown inside
-    /// Settings is the dropdown's, and the dropdown has already closed itself by then). Known
-    /// and accepted for now: the Esc that closes the card's menu closes Settings in the same
-    /// frame too.
+    /// Settings is the dropdown's, and the dropdown has already closed itself by then), or when it
+    /// closed a card's field or the card's menu this frame (egui has taken the focus by now).
     fn escape_closes(&self, ctx: &egui::Context, popup_was_open: bool) -> bool {
         !popup_was_open
+            && !self.editor.escape_used
             && !self.palette.is_open()
             && !ctx.text_edit_focused()
             && !egui::Popup::is_any_open(ctx)
@@ -1440,7 +1460,8 @@ impl LocalApp {
         // card are drawn after the map (below): while one is open, the map must not take a key
         // (they open with nothing focused, which the map cannot see), so the map is told before
         // it is drawn.
-        self.editor.keys_suspended = self.palette.is_open() || self.covered(ui.ctx());
+        self.editor.in_front = self.in_front(ui.ctx());
+        self.editor.escape_used = false;
         egui::CentralPanel::default_margins().show(ui, |ui| self.page(ui));
 
         if self.about_open {

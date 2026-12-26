@@ -37,7 +37,8 @@ written: letter case on Windows, a relative path) is refused unless it says `ove
 map's own file is refused. A map recovered from a
 copy that did not keep what its file held asks the same question, saying that the app cannot tell whether the
 file changed. A file that was deleted or moved away is written again, and the app says so. Text typed in a card
-or a note and not confirmed yet is part of what a save writes, and counts as an unsaved change when the map is
+or a note and not confirmed yet is part of what a save writes (an agent's `file.save` too, but not its
+`file.export.*`, which writes the map without that text), and counts as an unsaved change when the map is
 closed or replaced. A map picked in the Open dialog after the map was
 edited asks about those edits first, as a dropped file does. The app does not watch the file while
 the map is open: a change made by another program shows up only when you save, and there is no reload.
@@ -118,8 +119,10 @@ What is weak or missing is in the [roadmap](ROADMAP.md).
 - Your maps never leave the computer.
 - On start the app asks GitHub whether a newer version exists, and installs it only if you accept (Help →
   Check for Updates asks again); Settings → "Check for updates at startup" turns the start-up check off. An
-  update closes the app only when there is nothing to lose: with unsaved changes, a question or a file dialog
-  open, or an answer of the AI or to an agent on its way, it asks you to finish first.
+  update does not close the app over your work: with unsaved changes, a question or a file dialog
+  open, or an answer of the AI or to an agent on its way, it asks you to finish first. What you typed in an AI window
+  and did not send or save does not hold it, and goes with the window, as when you close the app: a question in the
+  chat, the topic of Generate map, the instruction of Rewrite, the Connections form.
 - AI does nothing until you add a connection: a provider preset (Google Gemini, OpenAI, Groq, OpenRouter,
   OpenCode Zen or Go) with your key, which the operating system's keychain holds, or any OpenAI-compatible
   base URL, which is how a local server such as Ollama or llama.cpp fits in (a base URL on this computer needs

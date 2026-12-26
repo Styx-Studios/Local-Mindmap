@@ -287,6 +287,83 @@ fn a_field_behind_the_update_card_takes_no_text_and_loses_none() {
     }
 }
 
+/// The Settings and the About are windows beside the map, not over it: the card's field, which has the keyboard, keeps
+/// its Enter and its Esc, and the window stays open.
+#[test]
+fn a_card_keeps_its_enter_and_esc_beside_the_settings_and_the_about() {
+    for window in [Shell::Settings, Shell::About] {
+        for (key, confirmed) in [(Key::Enter, true), (Key::Escape, false)] {
+            let mut h = harness(app(&map_file(), false));
+            let before = h.state().editor.doc.map.root().expect("a root").text.clone();
+            front(&mut h, window);
+            type_in_the_card(&mut h, "typed");
+            press(&mut h, key, Modifiers::NONE);
+            let expected = if confirmed { "typed" } else { before.as_str() };
+            assert_eq!(h.state().editor.doc.map.root().expect("a root").text, expected, "{key:?}");
+            assert!(h.state().editor.editing.is_none(), "{key:?} left the field open");
+            assert!(h.state().settings_or_about_open(), "{key:?} was the field's, and closed the window too");
+        }
+    }
+}
+
+/// The same for the card menu's Esc.
+#[test]
+fn the_card_menu_keeps_its_esc_beside_the_settings_and_the_about() {
+    for window in [Shell::Settings, Shell::About] {
+        let mut h = harness(app(&map_file(), false));
+        front(&mut h, window);
+        open_the_card_menu(&mut h);
+        press(&mut h, Key::Escape, Modifiers::NONE);
+        assert!(h.state().editor.menu.is_none(), "Esc left the menu open");
+        assert!(h.state().settings_or_about_open(), "the menu's Esc closed the window too");
+        press(&mut h, Key::Escape, Modifiers::NONE);
+        assert!(!h.state().settings_or_about_open());
+    }
+}
+
+/// A modal takes the keyboard, and the Esc or the Enter that answers it says nothing about the text behind it: it is
+/// neither confirmed nor given up, and the person goes on typing where they were.
+#[test]
+fn a_modal_neither_confirms_nor_gives_up_the_text_of_a_card() {
+    type Open = fn(&mut Harness<'_, LocalApp>);
+    let fronts: [(&str, Open); 2] = [
+        ("the update card", update_card),
+        ("the question of the close", |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().request_close_for_test(&ctx);
+            h.run_steps(3);
+            assert!(h.state().close_confirming());
+        }),
+    ];
+    for (what, open) in fronts {
+        let mut h = harness(app(&map_file(), false));
+        let before = h.state().editor.doc.map.clone();
+        type_in_the_card(&mut h, "typed");
+        open(&mut h);
+        press(&mut h, Key::Escape, Modifiers::NONE);
+        // The question has no Esc of its own; egui takes the focus from every widget all the same.
+        if h.state().close_confirming() {
+            h.get_by_label("Cancel").click();
+            h.run_steps(3);
+        }
+        assert!(!h.state().update_prompt_open() && !h.state().close_confirming(), "{what} is still there");
+        assert_eq!(h.state().editor.doc.map, before, "{what} put the text in the map");
+        assert_eq!(h.state().editor.editing.as_ref().map(|editing| editing.draft.as_str()), Some("typed"), "{what}");
+        assert!(h.ctx.text_edit_focused(), "the field has the keyboard back after {what}");
+        // After the text, not over it.
+        write(&mut h, " on");
+        assert_eq!(h.state().editor.editing.as_ref().map(|editing| editing.draft.as_str()), Some("typed on"), "{what}");
+        press(&mut h, Key::Escape, Modifiers::NONE);
+        assert!(h.state().editor.editing.is_none() && h.state().editor.doc.map == before, "the text was given up after {what}");
+    }
+
+    let mut h = harness(app(&map_file(), false));
+    open_the_card_menu(&mut h);
+    update_card(&mut h);
+    press(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(!h.state().update_prompt_open() && h.state().editor.menu.is_some(), "one Esc closed the card and the menu");
+}
+
 /// The palette reads Enter wherever the focus is: a question of the window takes its place, so the Enter that answers
 /// the question runs no command.
 #[test]
