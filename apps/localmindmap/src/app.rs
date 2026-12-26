@@ -120,6 +120,8 @@ pub struct LocalApp {
     recovery_failed: bool,
     /// Windows is ending the session (sign out, shut down): what is unsaved stays in the recovery copy.
     session_ending: bool,
+    /// The end of the session already tried to save a choice of the settings that had failed.
+    session_tried_the_settings: bool,
 }
 
 impl LocalApp {
@@ -175,6 +177,7 @@ impl LocalApp {
             offers: VecDeque::new(),
             recovery_failed: false,
             session_ending: false,
+            session_tried_the_settings: false,
         };
         app.editor.set_theme(theme);
         app.editor.mode = mode;
@@ -1055,9 +1058,14 @@ impl LocalApp {
     /// end the process as soon as `Ending` is handled. The unsaved map, with what is typed in a card or a note, goes to
     /// the recovery copy, which the next start offers; the map's own file is not written, nothing is asked and nothing
     /// waits. The fields stay as they are: the person may go on typing if the session does.
+    ///
+    /// Windows gives about 5 seconds for all of it together, then kills the process. What this may wait for: a copy
+    /// that another program holds, half a second to replace it and, when that fails, half a second to delete the
+    /// temporary file, in each of the two phases (2 seconds at the very most). The settings wait for nothing.
     pub(crate) fn before_the_session_ends(&mut self, phase: eframe::SessionEndPhase) {
         self.session_ending = phase != eframe::SessionEndPhase::Cancelled;
         if !self.session_ending {
+            self.session_tried_the_settings = false;
             return;
         }
         let editor = &self.editor;
@@ -1073,9 +1081,13 @@ impl LocalApp {
         } else if editor.is_unsaved() {
             log::warn!("recovery: the session is ending with unsaved changes, and there is no folder for a copy");
         }
-        // A choice whose save had failed gets one more try. After the copy, since it may wait for another window.
-        if self.store.is_pending(&self.prefs) {
-            self.remember();
+        // A choice whose save had failed gets one more try, once and after the copy: without waiting for another window
+        // and without a word on the screen, which nobody would read, or which would be old news if the session goes on.
+        if self.store.is_pending(&self.prefs) && !std::mem::replace(&mut self.session_tried_the_settings, true) {
+            match self.store.save_at_once(&self.prefs) {
+                Ok(()) => self.save_failed = false,
+                Err(e) => log::warn!("prefs: the session is ending and the settings could not be saved: {e}"),
+            }
         }
     }
 
@@ -1215,6 +1227,7 @@ impl LocalApp {
             offers: VecDeque::new(),
             recovery_failed: false,
             session_ending: false,
+            session_tried_the_settings: false,
         }
     }
 

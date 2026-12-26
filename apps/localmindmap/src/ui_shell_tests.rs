@@ -603,3 +603,31 @@ fn settings_that_could_not_be_saved_say_so_once() {
     let kept = crate::prefs::Store::open(Some(file));
     assert!(!kept.saved().check_updates_at_startup);
 }
+
+/// At the end of the session another window may be writing the settings: one try, no waiting, nothing on the screen, and
+/// not again at `Ending`. The choice is still pending for a session that goes on.
+#[test]
+fn the_end_of_the_session_tries_the_settings_once_and_in_silence() {
+    use eframe::SessionEndPhase::{Cancelled, Ending, Query};
+    let mut window = app(&map_file(), false);
+    let file = window.settings_file_for_test();
+    // The choice could not be saved when it was made.
+    std::fs::create_dir_all(&file).expect("a folder where the file goes");
+    window.set_update_check_for_test(false);
+    std::fs::remove_dir(&file).expect("the folder goes");
+    window.error = None;
+    let other = std::fs::File::options().create(true).truncate(false).write(true).open(file.with_extension("lock")).expect("the lock");
+    other.lock().expect("locked");
+
+    let since = Instant::now();
+    window.before_the_session_ends(Query);
+    assert!(since.elapsed() < Duration::from_secs(1), "it waited for the other window: {:?}", since.elapsed());
+    assert_eq!(window.error, None);
+    drop(other);
+    window.before_the_session_ends(Ending);
+    assert!(!file.exists(), "tried again at Ending");
+
+    window.before_the_session_ends(Cancelled);
+    window.before_the_session_ends(Query);
+    assert!(!crate::prefs::Store::open(Some(file)).saved().check_updates_at_startup);
+}
