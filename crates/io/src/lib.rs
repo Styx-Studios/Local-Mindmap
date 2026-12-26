@@ -318,8 +318,7 @@ mod tests {
 
     #[test]
     fn save_writes_and_replaces_the_file() {
-        let dir = std::env::temp_dir().join(format!("localmindmap-io-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch");
+        let dir = scratch("replace");
         let path = dir.join("mapa.tmind");
         let map = sample();
         save(&map, &path).expect("first save");
@@ -335,12 +334,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A scratch folder of one test, empty.
-    fn scratch(tag: &str) -> PathBuf {
+    /// A scratch folder of one test, removed when the test ends, also when it fails.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for Scratch {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if let Err(e) = std::fs::remove_dir_all(&self.0)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("left behind: {} ({e})", self.0.display());
+            }
+        }
+    }
+
+    fn scratch(tag: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!("localmindmap-io-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch");
-        dir
+        Scratch(dir)
     }
 
     fn temp_files(dir: &Path) -> Vec<String> {

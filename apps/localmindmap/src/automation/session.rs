@@ -397,10 +397,7 @@ mod tests {
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("localmindmap-auto-{tag}-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("scratch");
-        dir
+        crate::scratch::folder(tag)
     }
 
     fn exec(s: &mut Session, id: &str, params: Value) -> Result<Value, String> {

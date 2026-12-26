@@ -23,10 +23,7 @@ const NARROW: egui::Vec2 = egui::vec2(900.0, 600.0);
 
 /// A folder of one test, empty.
 fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("localmindmap-conflict-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("scratch");
-    dir
+    crate::scratch::folder(tag)
 }
 
 /// The fixture map written to `dir/mapa.tmind` and opened from there, as File > Open does.

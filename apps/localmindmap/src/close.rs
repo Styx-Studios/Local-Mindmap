@@ -173,7 +173,7 @@ mod tests {
         let root = doc.map.root_id().expect("a root").to_string();
         doc.map.set_text(&root, "Nova raiz");
         doc.dirty = true;
-        let path = std::env::temp_dir().join(format!("localmindmap-close-{}.tmind", std::process::id()));
+        let path = crate::scratch::folder("close").join("mapa.tmind");
         doc.save(&path).expect("the map is written");
         assert!(path.exists(), "the file exists before the close");
         doc.dirty = false;

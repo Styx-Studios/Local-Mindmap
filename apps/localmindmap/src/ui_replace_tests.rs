@@ -65,7 +65,7 @@ impl egui::DroppedFile for Dropped {
 
 /// A scratch file of this test (removed at the end).
 fn scratch(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("localmindmap-replace-{}-{name}.tmind", std::process::id()))
+    crate::scratch::folder("replace").join(format!("{name}.tmind"))
 }
 
 #[test]

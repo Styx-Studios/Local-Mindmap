@@ -348,9 +348,7 @@ mod tests {
     use log::Log as _;
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("localmindmap-logging-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+        crate::scratch::folder(tag).join("logs")
     }
 
     fn warn(logger: &AppLogger, target: &str, message: &str) {
@@ -374,7 +372,6 @@ mod tests {
         assert!(text.contains("localmindmap::recovery::store: recovery: the copy could not be written"), "{text}");
         assert!(text.contains(&format!("[{}] ", std::process::id())), "{text}");
         assert_eq!(path, dir.join(FILE));
-        let _ = std::fs::remove_dir_all(scratch("warn"));
     }
 
     #[test]

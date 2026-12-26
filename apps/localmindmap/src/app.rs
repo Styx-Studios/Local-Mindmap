@@ -138,7 +138,7 @@ impl LocalApp {
         theme.apply(&cc.egui_ctx);
 
         let mut app = Self {
-            updater: Updater::new(&APP, env!("CARGO_PKG_VERSION")),
+            updater: crate::system::updater(),
             pickers: Pickers::default(),
             frame,
             about_open: false,
@@ -167,7 +167,7 @@ impl LocalApp {
         app.editor.set_theme(theme);
         app.editor.mode = mode;
         // The window is the user's: its AI reads their connection and keychain (a test never does).
-        app.editor.ai.use_user_store();
+        app.editor.ai.use_store(crate::system::ai_store());
         app.editor.ai.load();
         if let Some(path) = initial {
             app.open_path(path);
@@ -1085,7 +1085,7 @@ impl LocalApp {
         editor.set_theme(theme);
         editor.mode = mode;
         Self {
-            updater: Updater::new(&APP, env!("CARGO_PKG_VERSION")),
+            updater: crate::system::updater(),
             pickers: Pickers::default(),
             frame,
             about_open: false,
@@ -1207,20 +1207,6 @@ impl LocalApp {
     #[cfg(test)]
     pub(crate) fn ask_export_for_test(&mut self, ctx: &egui::Context, kind: edit::ExportKind) -> bool {
         self.ask_export(ctx, kind)
-    }
-
-    /// The updater of a test. What it guarantees: no pin file of this machine is read (the path
-    /// points nowhere), so the prompt opens exactly when the test offers a release, and nothing
-    /// touches the network (`offer` opens the prompt directly). What it does not: `Updater::new`
-    /// runs again here, as it already ran in `for_test` before the swap, and on Linux it asks
-    /// `desktop_register` to register the app; that is not this helper's doing. It stays harmless
-    /// because `desktop_register` refuses an executable under a `target` directory, where the test
-    /// binary is; `CRAFT_NO_DESKTOP_INTEGRATION` was not used, as a process-wide variable would be
-    /// raced on by parallel tests.
-    #[cfg(test)]
-    pub(crate) fn updater_hermetic(&mut self) {
-        let nowhere = std::env::temp_dir().join("localmindmap-test-pins-that-do-not-exist/pins.toml");
-        self.updater = Updater::new(&APP, env!("CARGO_PKG_VERSION")).with_pins_path(nowhere);
     }
 
     /// Opens the update prompt, as the check at start does when it finds a release.

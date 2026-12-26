@@ -110,7 +110,8 @@ pub enum Store {
     #[default]
     Detached,
     /// The user's: `ai-connections.json` and the OS keychain. Only the window's start picks it
-    /// ([`Ai::use_user_store`]).
+    /// ([`Ai::use_store`], with `crate::system::ai_store`).
+    #[cfg_attr(test, allow(dead_code, reason = "no test names the user's store"))]
     User,
 }
 
@@ -180,9 +181,9 @@ impl Ai {
         local_ai::App { id: AI_APP_ID, url: AI_APP_URL }
     }
 
-    /// The user's connections file and keychain from now on: the window's start calls it, a test never.
-    pub fn use_user_store(&mut self) {
-        self.store = Store::User;
+    /// Keeps the connection and its key in `store` from now on: the window's start calls it.
+    pub fn use_store(&mut self, store: Store) {
+        self.store = store;
     }
 
     /// Where the connection and its key are kept (the tests check it).

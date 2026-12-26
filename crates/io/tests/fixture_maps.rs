@@ -126,7 +126,9 @@ fn a_real_file_from_the_original_app_opens_and_lays_out() {
 fn a_file_that_is_not_a_map_is_an_error() {
     let path = std::env::temp_dir().join(format!("localmindmap-not-a-map-{}.tmind", std::process::id()));
     std::fs::write(&path, "<html>não é um mapa</html>").expect("write");
-    let error = map_io::load(&path).expect_err("must not parse");
+    let loaded = map_io::load(&path);
+    // Before anything can fail: the file never stays behind.
+    std::fs::remove_file(&path).expect("removed");
+    let error = loaded.expect_err("must not parse");
     assert!(matches!(error, map_io::Error::Format(_)), "{error:?}");
-    let _ = std::fs::remove_file(&path);
 }

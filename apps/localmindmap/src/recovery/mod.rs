@@ -35,7 +35,7 @@ pub fn default_root() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("LOCALMINDMAP_RECOVERY_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    crate::prefs::config_dir().map(|dir| dir.join(APP.name).join("recovery"))
+    crate::system::config_dir().map(|dir| dir.join(APP.name).join("recovery"))
 }
 
 /// Seconds since the Unix epoch, now.
@@ -140,11 +140,7 @@ mod tests {
     use localmindmap_model::MindMap;
 
     fn scratch(tag: &str) -> PathBuf {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static N: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!("localmindmap-cadence-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+        crate::scratch::folder(tag).join("recovery")
     }
 
     fn doc(dirty: bool) -> Document {

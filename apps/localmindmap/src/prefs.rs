@@ -92,22 +92,7 @@ impl Prefs {
 
 /// `<config>/<App Name>/prefs.json`, following the environment (and a redirected Windows profile).
 pub fn path() -> Option<PathBuf> {
-    config_dir().map(|dir| dir.join(APP.name).join(FILE))
-}
-
-/// The platform's config base folder (`legacy` joins the app folder to it when it moves the old
-/// preferences over).
-pub(crate) fn config_dir() -> Option<PathBuf> {
-    if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        std::env::home_dir().map(|home| home.join("Library").join("Application Support"))
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| std::env::home_dir().map(|home| home.join(".config")))
-    }
+    crate::system::config_dir().map(|dir| dir.join(APP.name).join(FILE))
 }
 
 #[cfg(test)]

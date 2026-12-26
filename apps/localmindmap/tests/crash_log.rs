@@ -45,8 +45,11 @@ fn run_panicking(home: &Path) -> Output {
     }
     std::fs::write(bin.join("portable.txt"), b"").expect("portable");
     let config = home.join("config");
+    let updater = home.join("updater");
+    std::fs::create_dir_all(&updater).expect("updater");
     Command::new(&exe)
         .env("APPDATA", &config)
+        .env("LOCALAPPDATA", home.join("local"))
         .env("XDG_CONFIG_HOME", &config)
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_CACHE_HOME", home.join("cache"))
@@ -59,6 +62,8 @@ fn run_panicking(home: &Path) -> Output {
         .env("USERPROFILE", home)
         .env("LOCAL_AI_TEST_DIR", home.join("ai"))
         .env("LOCALMINDMAP_RECOVERY_DIR", home.join("recovery"))
+        // No update, and the updater's folders here.
+        .env("CRAFT_UPDATE_TEST_DIR", updater)
         .env("LOCALMINDMAP_TEST_PANIC", "1")
         .env_remove("RUST_LOG")
         .output()

@@ -19,9 +19,7 @@ use crate::recovery::Store;
 const FIXTURE: &str = include_str!("../../../crates/io/tests/fixtures/sepse.tmind");
 
 fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("localmindmap-ui-recovery-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+    crate::scratch::folder(tag).join("recovery")
 }
 
 fn app(path: Option<PathBuf>) -> LocalApp {

@@ -31,7 +31,10 @@ mod pickers;
 mod png;
 mod prefs;
 mod recovery;
+#[cfg(test)]
+mod scratch;
 mod suite_entry;
+mod system;
 mod theme;
 
 #[cfg(test)]
@@ -136,7 +139,7 @@ fn main() -> eframe::Result {
     }
     // Printing and leaving reads nothing and writes nothing: `packaging/linux/package.sh` runs
     // `--version` at the end of every release build, and migrating there would move the folders of
-    // whoever is packaging. This has to come before `legacy::migrate_all()`.
+    // whoever is packaging. This has to come before `system::migrate_old_names()`.
     for arg in &args {
         match arg.as_str() {
             "--version" => {
@@ -163,7 +166,7 @@ fn main() -> eframe::Result {
     //
     // The migration's own warnings are kept by the logger and reach the log file once it is attached
     // below.
-    legacy::migrate_all();
+    system::migrate_old_names();
 
     // From here on a panic leaves a record in `<config>/Local Mindmap/logs/crash.log`, and `log::`
     // records go to `localmindmap.log` beside it (after the migration, so that folder is never created

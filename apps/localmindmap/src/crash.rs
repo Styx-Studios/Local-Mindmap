@@ -21,7 +21,7 @@ pub const FILE: &str = "crash.log";
 
 /// `<config>/<App Name>/logs`, where the crash records go.
 pub fn log_dir() -> Option<PathBuf> {
-    crate::prefs::config_dir().map(|dir| dir.join(APP.name).join("logs"))
+    crate::system::config_dir().map(|dir| dir.join(APP.name).join("logs"))
 }
 
 /// Installs the hook, writing into `dir` (nothing is written without one), then running the
@@ -101,9 +101,7 @@ mod tests {
     use std::fs;
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("localmindmap-crash-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+        crate::scratch::folder(tag).join("logs")
     }
 
     #[test]

@@ -404,9 +404,7 @@ fn tab_leaves_a_focused_widget_without_creating_a_card() {
 /// The update prompt (found at start, or by a check): no key reaches the map behind it.
 #[test]
 fn the_map_takes_no_key_while_the_update_prompt_is_up() {
-    let mut app = app(craft_window::Frame::Desktop, "pt-br", ThemeMode::Light);
-    app.updater_hermetic();
-    let mut harness = harness(app, MEDIUM);
+    let mut harness = harness(app(craft_window::Frame::Desktop, "pt-br", ThemeMode::Light), MEDIUM);
     harness.run_steps(3);
     click_card(&mut harness, "qSOFA");
     let selected = harness.state().editor.selected.clone();

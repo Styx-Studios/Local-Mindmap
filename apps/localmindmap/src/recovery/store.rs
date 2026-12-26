@@ -579,10 +579,7 @@ mod tests {
     use super::*;
 
     pub(crate) fn scratch(tag: &str) -> PathBuf {
-        static N: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!("localmindmap-recovery-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+        crate::scratch::folder(tag).join("recovery")
     }
 
     fn map(title: &str) -> MindMap {

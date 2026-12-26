@@ -8,7 +8,6 @@
 
 use std::io::{BufRead, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -17,41 +16,32 @@ use craft_mcp::control_auth::testing::TestTokenDir;
 use craft_mcp::control_auth::{AcceptLoop, AuthLimits, ChannelName, Gate, GateEvent, HandshakeOutcome, Token};
 use serde_json::{Value, json};
 
-/// The app's own binary, run as a user whose folders are inside `tmp` and without
-/// `LOCALMINDMAP_CONTROL_TOKEN`: no test runs it with the user's real profile or variable.
+/// The app's own binary, run as a user whose folders are all inside `tmp` (the token's, the
+/// settings', the AI's, the recovery's and the updater's), with updates off and without
+/// `LOCALMINDMAP_CONTROL_TOKEN`: no test runs it with the user's real profile or variable. The window's
+/// own path (`--control`), which goes through the folder migration, the log file and the crash hook
+/// before it opens the channel, stays inside `tmp` too.
 fn binary(tmp: &TestTokenDir) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_localmindmap"));
     tmp.isolate(&mut cmd, &channel());
-    cmd
-}
-
-/// [`binary`] for the window's own path (`--control`), which, unlike `mcp`, `run` and `commands`,
-/// goes through the folder migration, the log file and the crash hook before it opens the channel.
-/// As in `tests/crash_log.rs`: a portable copy of the program in `tmp` (the updater's folders, which
-/// on Windows come from the system, then follow the program) and every settings, data and AI folder
-/// inside `tmp`, so not even the start of the window touches the user's own.
-fn window_binary(tmp: &TestTokenDir) -> Command {
-    let home = tmp.path();
-    let built = PathBuf::from(env!("CARGO_BIN_EXE_localmindmap"));
-    let bin = home.join("bin");
-    std::fs::create_dir_all(&bin).expect("bin");
-    let exe = bin.join(built.file_name().expect("the binary's name"));
-    // A hard link costs no disk; a copy when the temporary folder is on another volume.
-    if std::fs::hard_link(&built, &exe).is_err() {
-        std::fs::copy(&built, &exe).expect("copy the binary");
+    let user = tmp.path().join("user");
+    for (variable, folder) in [
+        ("APPDATA", "config"),
+        ("LOCALAPPDATA", "local"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("LOCAL_AI_TEST_DIR", "ai"),
+        ("LOCALMINDMAP_RECOVERY_DIR", "recovery"),
+        // The updater refuses to update and keeps its folders here. (On Windows they come from the
+        // system, not from the environment.)
+        ("CRAFT_UPDATE_TEST_DIR", "updater"),
+    ] {
+        let folder = user.join(folder);
+        std::fs::create_dir_all(&folder).expect("the folders of the test's user");
+        cmd.env(variable, folder);
     }
-    std::fs::write(bin.join("portable.txt"), b"").expect("portable");
-    let mut cmd = Command::new(&exe);
-    tmp.isolate(&mut cmd, &channel());
-    let config = home.join("config");
-    cmd.env("APPDATA", &config)
-        .env("XDG_CONFIG_HOME", &config)
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_CACHE_HOME", home.join("cache"))
-        .env("LOCAL_AI_TEST_DIR", home.join("ai"))
-        .env("LOCALMINDMAP_RECOVERY_DIR", home.join("recovery"))
-        .env_remove("LOCALMINDMAP_TEST_PANIC")
-        .env_remove("RUST_LOG");
+    cmd.env_remove("LOCALMINDMAP_TEST_PANIC").env_remove("RUST_LOG");
     cmd
 }
 
@@ -339,7 +329,7 @@ fn an_invalid_token_variable_stops_the_control_channel_before_the_window() {
     let bad = "short-value";
     let port = free_port().to_string();
     let output =
-        exits_before_the_window(window_binary(&tmp).env("LOCALMINDMAP_CONTROL_TOKEN", bad).args(["--control", &port]), Duration::from_secs(20));
+        exits_before_the_window(binary(&tmp).env("LOCALMINDMAP_CONTROL_TOKEN", bad).args(["--control", &port]), Duration::from_secs(20));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("LOCALMINDMAP_CONTROL_TOKEN") && !stderr.contains(bad), "{stderr}");
@@ -355,7 +345,7 @@ fn a_taken_port_stops_the_app_before_the_token_and_the_variable_is_not_printed()
     let held = loopback();
     let port = held.local_addr().expect("local addr").port().to_string();
     let output = exits_before_the_window(
-        window_binary(&tmp).env("LOCALMINDMAP_CONTROL_TOKEN", "short-value").args([
+        binary(&tmp).env("LOCALMINDMAP_CONTROL_TOKEN", "short-value").args([
             "--control",
             &port,
             "--control-token",

@@ -4,7 +4,7 @@
 //! keychain service and the environment variables. This module does two things, both quietly and
 //! both safe to run on every start:
 //!
-//! * [`migrate_all`] moves each old-named folder (preferences, the AI connections, the updater's
+//! * [`crate::system::migrate_old_names`] moves each old-named folder (preferences, the AI connections, the updater's
 //!   data and cache, the portable data folder) to its new name, once. It never overwrites: when the
 //!   new folder exists the old one is left alone, and when the move has to be a copy (another
 //!   volume, a file still open) the old folder stays as it was. A failure is logged as a warning
@@ -25,12 +25,10 @@ use crate::suite_entry::APP;
 
 /// The app identity the connections file and the keychain entries were filed under before the
 /// rename (`AI_APP_ID`'s old value; the catalog keeps it as a `former_ids` entry).
-const AI_LEGACY_APP_ID: &str = "LocalMind";
+pub(crate) const AI_LEGACY_APP_ID: &str = "LocalMind";
 
-/// The identity the AI connections and their keys belong to now, and the same identity under the
-/// old name.
-const AI_APP: AiApp = AiApp { id: AI_APP_ID, url: AI_APP_URL };
-const AI_LEGACY_APP: AiApp = AiApp { id: AI_LEGACY_APP_ID, url: AI_APP_URL };
+/// The identity the AI connections and their keys belong to now.
+pub(crate) const AI_APP: AiApp = AiApp { id: AI_APP_ID, url: AI_APP_URL };
 
 /// `(new, old)` for each folder-name convention the app used: the preferences folder (the display
 /// name, which is also the updater's folder on Windows and macOS), the updater's per-user folder on
@@ -234,7 +232,7 @@ fn dirs_beside(exe: &Path) -> Vec<PathBuf> {
 
 /// The folders this version reads and writes, asked of whoever uses them (the preferences file, the
 /// AI connections store, the updater and the portable root), which an old-named twin may sit beside.
-fn current_dirs() -> Vec<PathBuf> {
+pub(crate) fn current_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(dir) = crate::prefs::path().and_then(|file| file.parent().map(Path::to_path_buf)) {
         dirs.push(dir);
@@ -248,61 +246,19 @@ fn current_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Move every old-named folder to its new name, then copy the keychain keys. Called before anything
-/// reads those folders; never fails (what can't be moved is reported and tried again next start).
-pub fn migrate_all() {
-    for new in current_dirs() {
-        migrate_from_old_name(&new);
-    }
-    // The connections file moved with its folder; the keys live in the keychain, under the old
-    // service name.
-    copy_legacy_keys();
-}
-
 /// `<preferences folder>/legacy-keys-copied`, or the same name in the AI test folder when
 /// `LOCAL_AI_TEST_DIR` is set: a test run copies (from its own `keys.json`) and marks there, and never
 /// marks the user's real migration as done.
-fn keys_marker() -> Option<PathBuf> {
-    keys_marker_for(local_ai::store::test_dir(), crate::prefs::path())
-}
-
-/// [`keys_marker`] for a given AI test folder and preferences file.
-fn keys_marker_for(test_dir: Option<PathBuf>, prefs: Option<PathBuf>) -> Option<PathBuf> {
+pub(crate) fn keys_marker_for(test_dir: Option<PathBuf>, prefs: Option<PathBuf>) -> Option<PathBuf> {
     match test_dir {
         Some(dir) => Some(dir.join(KEYS_MARKER)),
         None => prefs.map(|prefs| prefs.with_file_name(KEYS_MARKER)),
     }
 }
 
-/// Copies the API keys saved under the old keychain service to the current one, once. The old
-/// entries are never deleted (there is no `clear_key` here on purpose: a copy that fails costs the
-/// user one paste, a delete that shouldn't have happened costs the key).
-fn copy_legacy_keys() {
-    let Some(marker) = keys_marker() else { return };
-    // The one-shot rule lives in `copy_keys_once`; this is only so a finished copy stops opening
-    // the connections file on every start.
-    if marker.is_file() {
-        return;
-    }
-    let all = connections_for_keys();
-    let copied = copy_keys_once(
-        &marker,
-        &all,
-        |c| c.stored_key(&AI_APP).map(|key| !key.is_empty()),
-        // Read as stored and imported without a destination: `key` would bind the old entry to the
-        // address the file has now, and `set_key` would bind the copy to it. `local-ai` releases an
-        // imported key only to the preset of the connection's own provider (or this machine for a
-        // custom one), so a hand-edited connections file never decides where it goes.
-        |c| c.stored_key(&AI_LEGACY_APP),
-        |c, key| c.import_key(&AI_APP, key),
-    );
-    if copied > 0 {
-        log::info!("copied {copied} API key(s) from the Local Mind keychain entry to the Local Mindmap one");
-    }
-}
-
-/// [`copy_legacy_keys`] with the marker, the connections and the keychain passed in (so the one-shot
-/// rule can be tested on a temporary folder).
+/// Copies the API keys filed under the old keychain service to the current one, once; the old entries
+/// stay. The marker, the connections and the keychain are passed in by `system/real.rs`, so the
+/// one-shot rule is tested on a temporary folder.
 ///
 /// The marker, not an empty entry, decides whether the copy already happened: saving a connection
 /// without a key for another destination removes the keychain entry (`clear_key`; for the same
@@ -313,7 +269,7 @@ fn copy_legacy_keys() {
 /// refused (or a connections list that was empty at that moment) costs the user one paste;
 /// retrying later is the dangerous direction — by then the entry may be empty on purpose, and the
 /// copy would put the old provider's key back.
-fn copy_keys_once(
+pub(crate) fn copy_keys_once(
     marker: &Path,
     all: &[Connection],
     has_current: impl Fn(&Connection) -> Result<bool, String>,
@@ -354,31 +310,6 @@ fn mark_keys_copied(marker: &Path) {
         // Another start won the race: the copy is marked all the same.
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => report(format_args!("legacy AI keys: {} couldn't be written ({e}); the keys aren't marked as copied", marker.display())),
-    }
-}
-
-/// The saved connections, read under the new name; when that store is empty (the folder could not
-/// be moved, or nothing was ever saved) the old one is read instead, so its keys are copied all the
-/// same.
-fn connections_for_keys() -> Vec<Connection> {
-    match Connection::load_all(&AI_APP) {
-        Ok(all) if !all.is_empty() => all,
-        Ok(_) => load_legacy_connections(),
-        Err(e) => {
-            log::warn!("legacy AI keys: the connections under `{AI_APP_ID}` can't be read ({e}); trying the old folder");
-            load_legacy_connections()
-        }
-    }
-}
-
-/// The connections still filed under the old app id.
-fn load_legacy_connections() -> Vec<Connection> {
-    match Connection::load_all(&AI_LEGACY_APP) {
-        Ok(all) => all,
-        Err(e) => {
-            log::warn!("legacy AI keys: the old connections can't be read ({e}); no key is copied");
-            Vec::new()
-        }
     }
 }
 
@@ -432,24 +363,19 @@ fn copy_keys(
 mod tests {
     use super::*;
     use std::ffi::OsStr;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// With the AI test folder set, the marker lives there, never beside the real preferences.
     #[test]
     fn the_keys_marker_follows_the_ai_test_folder() {
         let prefs = PathBuf::from("prefs-dir").join("prefs.json");
-        let test = std::env::temp_dir().join("ai-test");
+        let test = PathBuf::from("ai-test-dir");
         assert_eq!(keys_marker_for(Some(test.clone()), Some(prefs.clone())), Some(test.join(KEYS_MARKER)));
         assert_eq!(keys_marker_for(None, Some(prefs)), Some(PathBuf::from("prefs-dir").join(KEYS_MARKER)));
         assert_eq!(keys_marker_for(None, None), None);
     }
 
     fn temp(tag: &str) -> PathBuf {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let d = std::env::temp_dir().join(format!("localmindmap-legacy-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).expect("temp dir");
-        d
+        crate::scratch::folder(tag)
     }
 
     fn old_folder(root: &Path, name: &str) -> PathBuf {
@@ -556,7 +482,6 @@ mod tests {
         assert_eq!(migrate_from_old_name(&portable), Outcome::Moved);
         assert_eq!(std::fs::read(portable.join("logs/update.log")).expect("log"), b"log");
         assert!(!old.exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -570,7 +495,6 @@ mod tests {
         assert_eq!(std::fs::read(new.join("logs/update.log")).expect("log"), b"log");
         // One time: a second start finds the new folder and does nothing.
         assert_eq!(migrate_from_old_name(&new), Outcome::Nothing);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -583,8 +507,7 @@ mod tests {
             assert_eq!(migrate_from_old_name(&root.join(new)), Outcome::Moved, "{old} -> {new}");
             assert!(root.join(new).join("prefs.json").is_file(), "{new}");
             assert!(!root.join(old).exists(), "{old}");
-            let _ = std::fs::remove_dir_all(&root);
-        }
+            }
     }
 
     #[test]
@@ -597,7 +520,6 @@ mod tests {
         assert_eq!(migrate_dir(&old, &new), Outcome::Nothing);
         assert_eq!(std::fs::read(new.join("prefs.json")).expect("prefs"), b"new");
         assert!(old.join("prefs.json").is_file(), "the old folder stays");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -607,7 +529,6 @@ mod tests {
             assert_eq!(migrate_from_old_name(&root.join(new)), Outcome::Nothing);
             assert!(!root.join(new).exists());
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -616,7 +537,6 @@ mod tests {
         std::fs::write(root.join("Local Mind"), b"x").expect("file");
         assert_eq!(migrate_from_old_name(&root.join("Local Mindmap")), Outcome::Nothing);
         assert!(!root.join("Local Mindmap").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -629,7 +549,6 @@ mod tests {
         assert_eq!(std::fs::read(new.join("logs/update.log")).expect("log"), b"log");
         assert!(old.join("prefs.json").is_file(), "the copy keeps the original");
         assert!(stages(&root, "Local Mindmap").is_empty(), "a staging folder stayed behind: {:?}", stages(&root, "Local Mindmap"));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -653,7 +572,6 @@ mod tests {
         assert!(new.join("theirs.json").is_file(), "the other instance's folder is kept as it is");
         assert!(old.join("prefs.json").is_file(), "the old folder stays");
         assert!(stages(&root, "Local Mindmap").is_empty(), "the staging folder stayed behind");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -673,7 +591,6 @@ mod tests {
         assert!(!stale.exists(), "the interrupted copy's staging folder is gone");
         assert!(other.is_dir(), "another destination's staging folder is left alone");
         assert!(lookalike.is_dir(), "a name that only looks like a staging folder is left alone");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The normal path: the copy of a previous start died, and this start's rename succeeds at
@@ -690,7 +607,6 @@ mod tests {
         assert_eq!(migrate_from_old_name(&new), Outcome::Moved);
         assert!(!stale.exists(), "the interrupted copy's staging folder is gone");
         assert!(other.is_dir(), "another destination's staging folder is left alone");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -702,7 +618,6 @@ mod tests {
         }
         std::fs::create_dir_all(&deep).expect("deep");
         assert!(copy_tree(&root.join("src"), &root.join("dst"), 0).is_err());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
@@ -718,7 +633,6 @@ mod tests {
         copy_tree(&old, &root.join("dst"), 0).expect("copy");
         let copied = root.join("dst").join("apps").join("localmindmap");
         assert_eq!(std::fs::metadata(&copied).expect("meta").permissions().mode() & 0o111, 0o111, "the executable bit survives");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -830,7 +744,6 @@ mod tests {
         assert_eq!(*entry.borrow(), None, "the old key must not come back over an entry emptied on purpose");
         assert!(marker.is_file(), "the copy is marked");
         assert!(std::fs::read(&marker).expect("marker").is_empty(), "the marker is written once, not appended to");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -851,7 +764,6 @@ mod tests {
         // The keychain answers this time, but the attempt is spent: nothing is copied.
         assert_eq!(copy_keys_once(&marker, &all, has_current, |_| Ok("sk".to_owned()), set_current), 0);
         assert_eq!(*entry.borrow(), None);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The sequence the review found: the first attempt fails (the keychain refuses), the user then
@@ -876,7 +788,6 @@ mod tests {
         // Run 3: the keychain would answer now.
         assert_eq!(copy_keys_once(&marker, &all, has_current, |_| Ok("sk-old".to_owned()), set_current), 0);
         assert_eq!(*entry.borrow(), None, "the old key must never be sent to the provider the user set up");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -893,7 +804,6 @@ mod tests {
         std::fs::remove_dir_all(&old).expect("rm");
         mark_keys_copied(&marker);
         assert!(marker.is_file());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -904,6 +814,5 @@ mod tests {
         // Nothing to copy is a first attempt too: the connections the user saves later are theirs,
         // and an old key must never appear over them.
         assert!(marker.is_file());
-        let _ = std::fs::remove_dir_all(&root);
     }
 }
