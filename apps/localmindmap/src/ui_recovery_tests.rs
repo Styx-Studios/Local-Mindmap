@@ -156,7 +156,7 @@ fn an_edit_writes_a_copy_and_a_normal_close_leaves_nothing() {
     assert_eq!(copies(&root).len(), 1, "the first change is copied at once");
 
     h.state_mut().shutdown_recovery();
-    let left: Vec<_> = std::fs::read_dir(&root).expect("list").flatten().map(|e| e.file_name()).collect();
+    let left = crate::scratch::names_in(&root);
     assert!(left.is_empty(), "a normal close leaves nothing: {left:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -308,7 +308,7 @@ fn the_end_of_the_session_writes_nothing_for_a_saved_map() {
     window.before_the_session_ends(Ending);
     assert_eq!(copies(&root), Vec::<String>::new());
     window.shutdown_recovery();
-    let left: Vec<_> = std::fs::read_dir(&root).expect("list").flatten().map(|e| e.file_name()).collect();
+    let left = crate::scratch::names_in(&root);
     assert!(left.is_empty(), "{left:?}");
 }
 

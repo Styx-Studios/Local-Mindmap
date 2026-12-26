@@ -330,8 +330,7 @@ mod tests {
         let loaded = load(&path).expect("load");
         assert_eq!(loaded.title.as_deref(), Some("Outro"));
         // No temporary file is left behind on the happy path.
-        let leftovers: Vec<_> =
-            std::fs::read_dir(&dir).expect("dir").flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+        let leftovers = temp_files(&dir);
         assert!(leftovers.is_empty(), "{leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -383,12 +382,14 @@ mod tests {
         assert!(one.is_dir() && other.is_dir() && one.0 != other.0);
     }
 
+    /// The temporary files of a save. (Not a `MAPA.TMIND.tmp`, all in capitals: a security program may show one for an
+    /// instant beside a file that is deleted.)
     fn temp_files(dir: &Path) -> Vec<String> {
         std::fs::read_dir(dir)
             .expect("dir")
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.ends_with(".tmp"))
+            .filter(|name| name.strip_suffix(".tmp").is_some_and(|name| name.contains(char::is_lowercase)))
             .collect()
     }
 

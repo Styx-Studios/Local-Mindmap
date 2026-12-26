@@ -591,9 +591,7 @@ mod tests {
     }
 
     fn names(root: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(root).expect("list").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        names.sort();
-        names
+        crate::scratch::names_in(root)
     }
 
     #[test]
@@ -763,6 +761,27 @@ mod tests {
         store.write(&map("Bye"), None, 1).expect("write");
         store.close().expect("close");
         assert!(names(&root).is_empty(), "{:?}", names(&root));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// See `scratch::names_in`: the name another program gives for an instant to a file that is deleted is not a copy,
+    /// a lock or a temporary file of this folder. (On Windows its id in capitals would open the same lock.)
+    #[test]
+    fn a_scan_leaves_the_names_of_another_program_alone() {
+        let root = scratch("anothers");
+        let mut store = Store::open(root.clone()).expect("open");
+        let theirs = ["51052-18F4D73CA930F44C-64.RECOVERY.tmp", "64636-18F4D7411D0D3F20-21.11.TMP.tmp", "59432-18F4D784B8E28584-18.LOCK.tmp"];
+        for name in theirs {
+            fs::write(root.join(name), "theirs").expect("write");
+        }
+        let scan = store.scan();
+        assert!(scan.found.is_empty() && scan.unreadable.is_empty(), "{scan:?}");
+        for name in theirs {
+            assert_eq!(fs::read_to_string(root.join(name)).expect("still there"), "theirs");
+        }
+        store.close().expect("close");
+        let left: Vec<_> = fs::read_dir(&root).expect("list").flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), theirs.len(), "no lock was made for them: {left:?}");
         let _ = fs::remove_dir_all(&root);
     }
 

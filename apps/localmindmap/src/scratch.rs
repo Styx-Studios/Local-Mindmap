@@ -52,6 +52,37 @@ pub fn folder(name: &str) -> PathBuf {
     folder
 }
 
+/// The names in `folder`, in order, without what another program leaves there for an instant.
+///
+/// Right after `1-a.recovery` is deleted, a `1-A.RECOVERY.tmp` may be there for some milliseconds. Nothing here writes a
+/// name like that (a security program that looks at deleted files is the likely author), so one is waited for, and one
+/// that stays is listed. Every other name is listed at once.
+pub fn names_in(folder: &std::path::Path) -> Vec<String> {
+    let since = std::time::Instant::now();
+    loop {
+        let list = std::fs::read_dir(folder).expect("the folder");
+        let mut names: Vec<String> = list.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+        let passing = names.iter().any(|name| is_anothers(name));
+        if !passing || since.elapsed() > std::time::Duration::from_secs(10) {
+            names.sort();
+            return names;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn is_anothers(name: &str) -> bool {
+    name.strip_suffix(".tmp").is_some_and(|name| name.contains(char::is_uppercase) && !name.contains(char::is_lowercase))
+}
+
+#[test]
+fn only_the_copy_of_a_deleted_file_is_anothers() {
+    assert!(is_anothers("51052-18F4D73CA930F44C-64.RECOVERY.tmp") && is_anothers("64636-18F4D7411D0D3F20-21.11.TMP.tmp"));
+    for ours in ["51052-18f4d73ca930f44c-64.recovery", "51052-18f4d73ca930f44c-64.11.tmp", "51052-1834573293073443-64.11.tmp", "MAPA.tmind"] {
+        assert!(!is_anothers(ours), "{ours}");
+    }
+}
+
 /// The same name twice is two folders, in one test and in tests that run together.
 #[test]
 fn every_call_has_a_folder_of_its_own() {

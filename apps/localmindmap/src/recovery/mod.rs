@@ -324,7 +324,7 @@ mod tests {
         edit(&mut map, "discarded");
         recovery.tick(&map, None, Instant::now()).expect("tick");
         recovery.close().expect("close");
-        let left: Vec<_> = std::fs::read_dir(&root).expect("list").flatten().map(|e| e.file_name()).collect();
+        let left = crate::scratch::names_in(&root);
         assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
