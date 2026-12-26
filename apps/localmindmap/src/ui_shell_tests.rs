@@ -329,6 +329,56 @@ fn type_in_the_note(h: &mut Harness<'_, LocalApp>, words: &str) {
     assert!(h.ctx.text_edit_focused(), "the field has the keyboard");
 }
 
+fn open_the_card_menu(h: &mut Harness<'_, LocalApp>) {
+    let node = root(h);
+    h.state_mut().editor_mut().menu = Some(crate::edit::MenuState { node, at: egui::pos2(20.0, 120.0) });
+    h.run_steps(3);
+}
+
+/// Help is a window to read beside the map, and it lists Ctrl+S: the two saves work with it open, and nothing else
+/// does. With another window of the map's open over it they wait, as without it.
+#[test]
+fn the_two_saves_work_with_the_help_open() {
+    for (key, modifiers) in FILE_KEYS {
+        let mut h = busy_window(false);
+        h.state_mut().editor_mut().help_open = true;
+        h.run_steps(3);
+        let before = seen(&h);
+        press(&mut h, key, modifiers);
+        assert_eq!(seen(&h) != before, key == Key::S, "{modifiers:?} {key:?}");
+        assert!(h.state().editor.help_open);
+    }
+    let mut h = busy_window(false);
+    let selected = h.state().editor.selected.clone().expect("a card");
+    h.state_mut().editor_mut().help_open = true;
+    h.state_mut().editor_mut().open_move_to(&selected);
+    h.run_steps(3);
+    press(&mut h, Key::S, Modifiers::COMMAND);
+    assert!(h.state().editor.is_unsaved(), "saved behind Move to…");
+}
+
+/// Undo and Redo close the note window: what is typed in it goes in the history first, so it can come back.
+#[test]
+fn undo_with_a_note_open_loses_nothing() {
+    let note = |h: &Harness<'_, LocalApp>| h.state().editor.doc.map.root().expect("a root").note.clone();
+    let mut h = harness(app(&map_file(), false));
+    let before = note(&h);
+    type_in_the_note(&mut h, "typed in the note");
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, "edit.undo");
+    assert_eq!(note(&h), before);
+    h.state_mut().run_command(&ctx, "edit.redo");
+    assert_eq!(note(&h).as_deref(), Some("typed in the note"));
+
+    // An agent's undo is the same one; and a redo with something typed has nothing left to redo, and keeps it.
+    type_in_the_note(&mut h, "typed again");
+    crate::automation::session::undo(h.state_mut().editor_mut());
+    assert_eq!(note(&h).as_deref(), Some("typed in the note"));
+    type_in_the_note(&mut h, "and again");
+    crate::automation::session::redo(h.state_mut().editor_mut());
+    assert_eq!(note(&h).as_deref(), Some("and again"));
+}
+
 /// Ctrl+S writes what is on the screen, wherever the cursor is.
 #[test]
 fn ctrl_s_saves_what_is_still_in_a_field() {

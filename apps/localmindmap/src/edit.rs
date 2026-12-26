@@ -421,6 +421,7 @@ impl Editor {
     }
 
     pub fn undo(&mut self) {
+        self.settle_drafts();
         let current = self.doc.map.clone();
         if let Some(previous) = self.history.undo(current) {
             self.doc.map = previous;
@@ -433,6 +434,7 @@ impl Editor {
     }
 
     pub fn redo(&mut self) {
+        self.settle_drafts();
         let current = self.doc.map.clone();
         if let Some(next) = self.history.redo(current) {
             self.doc.map = next;
