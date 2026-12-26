@@ -286,15 +286,19 @@ impl LocalApp {
         }
     }
 
-    /// Keeps this window's recovery copy in step with the map (see `recovery::Recovery::tick`).
-    fn keep_recovery_copy(&mut self, ctx: &egui::Context) {
+    /// Keeps this window's recovery copy in step with the map (see `recovery::Recovery::tick`). That there is no copy is
+    /// told once, until one is written again.
+    pub(crate) fn keep_recovery_copy(&mut self, ctx: &egui::Context, now: Instant) {
         let Some(store) = &mut self.recovery else { return };
         let editor = &self.editor;
         let with_drafts = || editor.map_with_drafts();
         let drafts: recovery::Drafts<'_> = if editor.has_typed_draft() { Some(&with_drafts) } else { None };
         match store.tick(&editor.doc, drafts, Instant::now()) {
             Ok(wake) => {
-                self.recovery_failed = false;
+                // Most looks write nothing, and say nothing about the next copy.
+                if !store.is_failing() {
+                    self.recovery_failed = false;
+                }
                 if let Some(wake) = wake {
                     ctx.request_repaint_after(wake);
                 }
@@ -1455,7 +1459,7 @@ impl LocalApp {
             ui.ctx().request_repaint();
         }
         // After everything that can edit, save or replace the map this frame.
-        self.keep_recovery_copy(ui.ctx());
+        self.keep_recovery_copy(ui.ctx(), Instant::now());
     }
 }
 

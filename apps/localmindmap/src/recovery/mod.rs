@@ -59,6 +59,8 @@ pub struct Recovery {
     written: Option<(Option<PathBuf>, Option<localmindmap_io::Stamp>, String)>,
     /// The copy of a map that is clean again could not be deleted: when to try once more.
     clear_again: Option<Instant>,
+    /// The last write failed.
+    failing: bool,
 }
 
 impl Recovery {
@@ -66,7 +68,7 @@ impl Recovery {
     pub fn start(root: PathBuf) -> std::io::Result<(Self, Scan)> {
         let mut store = Store::open(root)?;
         let scan = store.scan();
-        Ok((Self { store, last_check: None, written: None, clear_again: None }, scan))
+        Ok((Self { store, last_check: None, written: None, clear_again: None, failing: false }, scan))
     }
 
     /// Keeps the copy in step with `doc` and what is typed over it at `now`: removes it when there is nothing unsaved,
@@ -109,10 +111,17 @@ impl Recovery {
     /// a Windows session.
     pub fn write_now(&mut self, doc: &Document, drafts: Drafts<'_>, now: Instant) -> Result<(), String> {
         self.last_check = Some(now);
-        match drafts {
+        let written = match drafts {
             Some(map) => self.write_if_changed(doc, &map()),
             None => self.write_if_changed(doc, &doc.map),
-        }
+        };
+        self.failing = written.is_err();
+        written
+    }
+
+    /// Whether the last write failed: there is no copy of what is unsaved, or only an older one.
+    pub fn is_failing(&self) -> bool {
+        self.failing
     }
 
     /// `map` is `doc`'s, with what is typed over it.

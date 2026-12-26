@@ -350,6 +350,39 @@ fn a_copy_that_cannot_be_written_does_not_stop_the_end_of_the_session() {
     window.shutdown_recovery();
 }
 
+/// That there is no copy is said once, not at every try, until a copy is written again; then a new failure is news.
+#[test]
+fn a_copy_that_cannot_be_written_is_told_once() {
+    let root = scratch("told-once");
+    let (mut window, _) = window_with_a_file(&root);
+    let id = root_id(&window);
+    let (ctx, start) = (egui::Context::default(), std::time::Instant::now());
+    let copy = window.own_copy_for_test().expect("a session");
+    let in_the_way = copy.join("in the way");
+    // The looks of the frames, those between two tries included. Returns what was said.
+    let look = |window: &mut LocalApp, tries: std::ops::Range<u32>| {
+        for n in tries {
+            for seconds in [0, 1, 15] {
+                window.keep_recovery_copy(&ctx, start + crate::recovery::INTERVAL * n + std::time::Duration::from_secs(seconds));
+            }
+        }
+        window.error.take()
+    };
+    std::fs::create_dir_all(&in_the_way).expect("a folder in the place of the copy");
+    window.editor_mut().add_child(&id);
+    let said = look(&mut window, 0..4).expect("a word about it");
+    assert_eq!(said.matches("Unsaved changes are not being backed up").count(), 1, "{said}");
+    assert_eq!(look(&mut window, 4..6), None);
+
+    std::fs::remove_dir_all(&copy).expect("the folder goes");
+    assert_eq!(look(&mut window, 6..7), None);
+    assert!(copy.is_file());
+    std::fs::remove_file(&copy).expect("the copy");
+    std::fs::create_dir_all(&in_the_way).expect("a folder again");
+    window.editor_mut().add_child(&id);
+    assert!(look(&mut window, 7..9).is_some(), "a new failure was not told");
+}
+
 /// While the person types, the copy of every 30 seconds has it too, and it goes when it is confirmed and saved.
 #[test]
 fn the_copy_of_every_interval_has_what_is_still_in_a_field() {
