@@ -1026,6 +1026,8 @@ dependencies = [
  "egui",
  "futures-lite",
  "log",
+ "rfd",
+ "winapi-util",
  "zbus",
 ]
 
@@ -1036,7 +1038,6 @@ dependencies = [
  "dunce",
  "egui",
  "flate2",
- "getrandom 0.3.4",
  "image",
  "jiff",
  "log",
