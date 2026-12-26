@@ -405,6 +405,29 @@ fn a_copy_that_cannot_be_written_is_told_once() {
     assert!(look(&mut window, 7..9).is_some(), "a new failure was not told");
 }
 
+/// A saved map needs no copy: what fails for the changes made after it is news again. (The save took the old word off
+/// the screen.)
+#[test]
+fn a_copy_that_cannot_be_written_is_told_again_after_a_save() {
+    let root = scratch("told-after-save");
+    let (mut window, file) = window_with_a_file(&root);
+    let id = root_id(&window);
+    let (ctx, start) = (egui::Context::default(), std::time::Instant::now());
+    let copy = window.own_copy_for_test().expect("a session");
+    std::fs::create_dir_all(copy.join("in the way")).expect("a folder in the place of the copy");
+    window.editor_mut().add_child(&id);
+    window.keep_recovery_copy(&ctx, start);
+    assert!(window.error.take().is_some());
+
+    window.editor_mut().cancel_edit();
+    window.editor_mut().doc.save(&file).expect("saved");
+    window.keep_recovery_copy(&ctx, start + crate::recovery::INTERVAL);
+    assert_eq!(window.error, None);
+    window.editor_mut().add_child(&id);
+    window.keep_recovery_copy(&ctx, start + crate::recovery::INTERVAL * 2);
+    assert!(window.error.take().is_some(), "nothing was said of the changes after the save");
+}
+
 /// While the person types, the copy of every 30 seconds has it too, and it goes when it is confirmed and saved.
 #[test]
 fn the_copy_of_every_interval_has_what_is_still_in_a_field() {

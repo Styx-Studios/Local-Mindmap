@@ -77,6 +77,8 @@ impl Recovery {
     pub fn tick(&mut self, doc: &Document, drafts: Drafts<'_>, now: Instant) -> Result<Option<Duration>, String> {
         if !doc.dirty && drafts.is_none() {
             self.last_check = None;
+            // Nothing needs a copy now: a failure with the next changes is another one, to be told again.
+            self.failing = false;
             return Ok(self.clear(now));
         }
         self.clear_again = None;
