@@ -198,10 +198,16 @@ pub fn save_bytes(bytes: &[u8], path: &Path) -> Result<(), Error> {
     commit(&temp, path)
 }
 
-/// Writes `bytes` to the sibling file a save renames over `path`, and returns it.
+/// Writes `bytes` to the sibling file a save renames over `path`, and returns it. The bytes are on the disk before the
+/// rename: with the new name in place and the contents still in the system's cache, a power cut would leave the
+/// person's file empty.
 fn write_temp(bytes: &[u8], path: &Path) -> Result<PathBuf, Error> {
     let temp = temp_sibling(path);
-    match std::fs::write(&temp, bytes) {
+    let written = std::fs::File::create(&temp).and_then(|mut file| {
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()
+    });
+    match written {
         Ok(()) => Ok(temp),
         Err(e) => {
             let _ = std::fs::remove_file(&temp);
