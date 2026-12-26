@@ -684,7 +684,16 @@ impl Editor {
         let Some(mut editing) = self.editing.take() else { return false };
         // Under a modal or the palette the Enter and the Esc are not the field's.
         let keys = if self.in_front.leaves_the_fields_alone() { keys } else { KeysThisFrame::default() };
-        let under_a_modal = self.in_front == InFront::Modal;
+        // An Esc still held down from a modal takes the focus as the modal did.
+        let interrupts = self.in_front == InFront::Modal || keys.escape_held;
+        if !editing.composing && ctx.memory(|memory| memory.has_focus(inline_text_id())) {
+            // An Enter held down from a modal breaks no line either. (Shift+Enter, the field's own, repeats.)
+            ctx.input_mut(|i| {
+                i.events.retain(
+                    |event| !matches!(event, egui::Event::Key { key: Key::Enter, pressed: true, repeat: true, modifiers, .. } if !modifiers.shift),
+                );
+            });
+        }
         editing.track_ime(ctx);
         let Some(node) = self.doc.map.node(&editing.node) else { return true };
         let layout = layout_tree(&self.doc.map.nodes);
@@ -713,7 +722,7 @@ impl Editor {
                     .inner_margin(egui::Margin::symmetric(4, 2))
                     .show(ui, |ui| {
                         let output = egui::TextEdit::multiline(&mut editing.draft)
-                            .id(egui::Id::unique("localmindmap-inline-editor-text"))
+                            .id(inline_text_id())
                             .font(egui::FontId::proportional(font))
                             .text_color(visuals.text_color())
                             .desired_rows(1)
@@ -737,7 +746,7 @@ impl Editor {
                         }
                         // Leaving the field confirms the text. A modal that takes the keyboard (or whose Esc, in
                         // egui, takes it from any widget) is not leaving it: the field waits, and goes on as it was.
-                        if under_a_modal {
+                        if interrupts {
                             editing.interrupted |= !response.has_focus();
                         } else if std::mem::take(&mut editing.interrupted) {
                             response.request_focus();
@@ -1013,7 +1022,7 @@ impl Editor {
         // A click anywhere else, or Escape, closes the menu (a menu that stays open hides the map).
         let rect = area.response.rect;
         let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)));
-        let escape = self.in_front.leaves_the_fields_alone() && ctx.input(|i| i.key_pressed(Key::Escape));
+        let escape = self.in_front.leaves_the_fields_alone() && ctx.input(|i| pressed_anew(i, Key::Escape));
         self.escape_used |= escape;
         if outside || escape {
             self.menu = None;
@@ -1484,27 +1493,42 @@ impl Editing {
     }
 }
 
+/// The text field over a card being edited.
+fn inline_text_id() -> Id {
+    Id::unique("localmindmap-inline-editor-text")
+}
+
 /// The keys the frame's commit path needs, read before any widget can consume them.
 #[derive(Clone, Copy, Debug, Default)]
 struct KeysThisFrame {
     enter: bool,
     shift: bool,
     escape: bool,
+    /// Esc is held down since before this frame. Its repeats are nobody's key, and egui takes the focus from every widget
+    /// with each of them, also those that the update card then takes out of the events.
+    escape_held: bool,
 }
 
 impl KeysThisFrame {
     fn read(ctx: &Context) -> Self {
         // One `input` pass: a nested one would take the same read lock and deadlock.
-        let (enter, escape, shift_state, shift_events) = ctx.input(|i| {
+        let (enter, escape, escape_held, shift_state, shift_events) = ctx.input(|i| {
             (
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::Escape),
+                pressed_anew(i, Key::Enter),
+                pressed_anew(i, Key::Escape),
+                i.key_down(Key::Escape) && !pressed_anew(i, Key::Escape),
                 i.modifiers.shift,
                 i.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, modifiers, .. } if modifiers.shift)),
             )
         });
-        Self { enter, shift: shift_state || shift_events, escape }
+        Self { enter, shift: shift_state || shift_events, escape, escape_held }
     }
+}
+
+/// Whether `key` went down in this frame. Not the repeats of a key that is held: it may have gone down over a modal
+/// that it closed, and what comes after is not for what was behind.
+fn pressed_anew(input: &egui::InputState, key: Key) -> bool {
+    input.events.iter().any(|event| matches!(event, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key))
 }
 
 /// Whether this frame's keys carry `pick` (Ctrl/Cmd, Alt, Shift).

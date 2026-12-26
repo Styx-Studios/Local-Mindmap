@@ -364,6 +364,44 @@ fn a_modal_neither_confirms_nor_gives_up_the_text_of_a_card() {
     assert!(!h.state().update_prompt_open() && h.state().editor.menu.is_some(), "one Esc closed the card and the menu");
 }
 
+/// A key held down over a modal is the modal's until it is let go: its repeats neither give up nor confirm the text
+/// behind it, nor write in it.
+#[test]
+fn a_key_held_over_a_modal_does_nothing_to_the_text_of_a_card() {
+    type Open = fn(&mut Harness<'_, LocalApp>);
+    let fronts: [(&str, Key, Open); 3] = [
+        ("the update card", Key::Escape, update_card),
+        ("a copy to recover", Key::Escape, |h| front(h, Shell::Recover)),
+        ("the question of the close", Key::Enter, |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().request_close_for_test(&ctx);
+            h.run_steps(3);
+            h.get_by_label("Cancel").focus();
+            h.run_steps(2);
+        }),
+    ];
+    for (what, key, open) in fronts {
+        let mut h = harness(app(&map_file(), false));
+        let before = h.state().editor.doc.map.clone();
+        type_in_the_card(&mut h, "typed");
+        open(&mut h);
+        let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        // egui itself tells the repeats: a key that is down goes down again.
+        for _ in 0..12 {
+            h.input_mut().events.push(event(true));
+            h.run_steps(1);
+        }
+        assert!(!h.state().update_prompt_open() && h.query_by_label("Recover").is_none() && !h.state().close_confirming(), "{what} is still there");
+        h.input_mut().events.push(event(false));
+        h.run_steps(3);
+        assert_eq!(h.state().editor.editing.as_ref().map(|editing| editing.draft.as_str()), Some("typed"), "{what}");
+        assert_eq!(h.state().editor.doc.map, before, "{what}");
+        assert!(h.ctx.text_edit_focused(), "the field has the keyboard back after {what}");
+        press(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(h.state().editor.doc.map.root().expect("a root").text, "typed", "a new press is the field's");
+    }
+}
+
 /// The palette reads Enter wherever the focus is: a question of the window takes its place, so the Enter that answers
 /// the question runs no command.
 #[test]
