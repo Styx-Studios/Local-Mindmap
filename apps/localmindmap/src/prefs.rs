@@ -204,7 +204,7 @@ fn replace(file: &Path, text: &str, wait: Wait) -> Result<()> {
     let written = (|| {
         let mut new = File::create(&temp)?;
         new.write_all(text.as_bytes())?;
-        new.sync_all()?;
+        localmindmap_io::sync(&new)?;
         drop(new);
         if wait == Wait::Patiently { held::rename(&temp, file) } else { fs::rename(&temp, file) }
     })();

@@ -205,7 +205,7 @@ fn write_temp(bytes: &[u8], path: &Path) -> Result<PathBuf, Error> {
     let temp = temp_sibling(path);
     let written = std::fs::File::create(&temp).and_then(|mut file| {
         std::io::Write::write_all(&mut file, bytes)?;
-        file.sync_all()
+        sync(&file)
     });
     match written {
         Ok(()) => Ok(temp),
@@ -216,6 +216,23 @@ fn write_temp(bytes: &[u8], path: &Path) -> Result<PathBuf, Error> {
     }
 }
 
+/// Puts what was written to `file` on the disk. A file system without that (some network folders, and folders that a
+/// program mounts) is no reason to refuse the save: the bytes are written, and only the care against a power cut is
+/// missing. Any other error is an error: a full disk may show up only here.
+pub fn sync(file: &std::fs::File) -> std::io::Result<()> {
+    file.sync_all().or_else(|e| if has_no_sync(&e) { Ok(()) } else { Err(e) })
+}
+
+/// Whether the error says that the file system has no sync, not that the sync failed.
+fn has_no_sync(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{InvalidInput, Unsupported};
+    // Windows' own two ways to say it, which Rust gives no name to.
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    matches!(error.kind(), Unsupported | InvalidInput)
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED)))
+}
+
 /// Renames the sibling file over `path`. `rename` replaces an existing file on both Windows
 /// (MoveFileEx with MOVEFILE_REPLACE_EXISTING) and Unix, and it is the only step the user can
 /// perceive either way. A file another program holds for a moment is waited for ([`held`]).
@@ -223,7 +240,8 @@ fn commit(temp: &Path, path: &Path) -> Result<(), Error> {
     match held::rename(temp, path) {
         Ok(()) => Ok(()),
         Err(e) => {
-            let _ = std::fs::remove_file(temp);
+            // Waited for too: what holds the new file is often what stopped the rename. The error to tell is the rename's.
+            let _ = held::remove_file(temp);
             Err(Error::Io(e.to_string()))
         }
     }
@@ -258,6 +276,21 @@ mod tests {
         map.add_child(&root, "Ramo", Some(Side::Right));
         map.set_note(&root, Some("contexto".into()));
         map
+    }
+
+    /// Only "there is no such thing here" lets a save go on; a disk that is full or broken does not.
+    #[test]
+    fn only_a_missing_sync_is_forgiven() {
+        use std::io::{Error, ErrorKind};
+        assert!(has_no_sync(&ErrorKind::Unsupported.into()) && has_no_sync(&ErrorKind::InvalidInput.into()));
+        for kind in [ErrorKind::StorageFull, ErrorKind::PermissionDenied, ErrorKind::Other, ErrorKind::TimedOut] {
+            assert!(!has_no_sync(&kind.into()), "{kind:?}");
+        }
+        if cfg!(windows) {
+            // Invalid function, not supported; then disk full, write fault, an I/O error of the device.
+            assert!([1, 50].into_iter().all(|code| has_no_sync(&Error::from_raw_os_error(code))));
+            assert!(![112, 29, 1117].into_iter().any(|code| has_no_sync(&Error::from_raw_os_error(code))));
+        }
     }
 
     #[test]
