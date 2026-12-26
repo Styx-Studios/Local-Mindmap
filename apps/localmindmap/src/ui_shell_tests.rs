@@ -183,6 +183,15 @@ fn no_key_reaches_the_map_behind_another_modal() {
     }
 }
 
+/// The settings are a window, which the app closes on Esc by itself; not the Esc of a modal over it.
+#[test]
+fn esc_does_not_close_the_settings_behind_another_modal() {
+    let mut h = busy_window(true);
+    front(&mut h, Shell::Settings);
+    press(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().settings_or_about_open());
+}
+
 /// The palette's own keys are its own; the others don't act on what is behind it.
 #[test]
 fn no_file_key_acts_behind_the_palette_and_ctrl_k_closes_it() {
@@ -348,6 +357,27 @@ fn ctrl_s_saves_what_is_still_in_a_field() {
     assert!(h.ctx.text_edit_focused());
     press(&mut h, Key::S, Modifiers::COMMAND);
     assert!(!h.state().editor.is_unsaved(), "Ctrl+S in the composer saved nothing");
+}
+
+/// So do Save As and an export.
+#[test]
+fn save_as_and_an_export_write_what_is_still_in_a_field() {
+    let mut h = harness(app(&map_file(), false));
+    type_in_the_note(&mut h, "typed in the note");
+    press(&mut h, Key::S, Modifiers::COMMAND.plus(Modifiers::SHIFT));
+    let copy = map_file();
+    h.state().pickers_for_test().answer_for_test(Some(copy.clone()));
+    h.run_steps(3);
+    assert_eq!(localmindmap_io::load(&copy).expect("the copy").root().expect("a root").note.as_deref(), Some("typed in the note"));
+
+    let mut h = harness(app(&map_file(), false));
+    type_in_the_note(&mut h, "typed in the note");
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().ask_export_for_test(&ctx, crate::edit::ExportKind::Markdown));
+    let exported = map_file().with_extension("md");
+    h.state().pickers_for_test().answer_for_test(Some(exported.clone()));
+    h.run_steps(3);
+    assert!(std::fs::read_to_string(&exported).expect("the export").contains("typed in the note"));
 }
 
 /// Text that was not confirmed is unsaved work: closing and replacing the map ask, and Esc still gives it up.
