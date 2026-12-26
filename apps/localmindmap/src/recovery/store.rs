@@ -619,27 +619,19 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_file_held_for_a_moment_stops_neither_the_copy_nor_the_close() {
-        use std::os::windows::fs::OpenOptionsExt;
-        const SHARE_READ_AND_WRITE: u32 = 1 | 2;
-        let root = scratch("held");
-        let store = Store::open(root.clone()).expect("open");
-        store.write(&map("One"), None, 1).expect("write");
-        // Well under the half second that a file is waited for.
-        let hold = |path: PathBuf| {
-            let held = File::options().read(true).share_mode(SHARE_READ_AND_WRITE).open(&path).expect("held");
-            assert!(fs::remove_file(&path).is_err(), "the file is not held");
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(80));
-                drop(held);
-            })
+        use crate::scratch::{SHARE_READ_AND_WRITE, while_held};
+        let once = || {
+            let root = scratch("held");
+            let store = Store::open(root.clone()).expect("open");
+            let copy = store.own_copy();
+            store.write(&map("One"), None, 1).expect("write");
+            let written = while_held(&copy, SHARE_READ_AND_WRITE, || store.write(&map("Two"), None, 2))?;
+            written.expect("written over a copy that was held");
+            let closed = while_held(&copy, SHARE_READ_AND_WRITE, || store.close())?;
+            closed.expect("closed with a copy that was held");
+            Some(names(&root))
         };
-        let holder = hold(store.own_copy());
-        store.write(&map("Two"), None, 2).expect("written over a copy that was held");
-        holder.join().expect("the holder");
-        let holder = hold(store.own_copy());
-        store.close().expect("closed with a copy that was held");
-        holder.join().expect("the holder");
-        assert_eq!(names(&root), Vec::<String>::new());
+        assert_eq!((0..20).find_map(|_| once()), Some(Vec::new()));
     }
 
     #[test]

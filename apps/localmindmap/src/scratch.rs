@@ -71,6 +71,35 @@ pub fn names_in(folder: &std::path::Path) -> Vec<String> {
     }
 }
 
+/// Nobody else may even read the file.
+#[cfg(windows)]
+pub const SHARE_NOTHING: u32 = 0;
+/// Nobody else may delete the file or put another in its place.
+#[cfg(windows)]
+pub const SHARE_READ_AND_WRITE: u32 = 1 | 2;
+
+/// What `act` gives while another program holds `path` for a moment, as an antivirus does with a file just written.
+///
+/// The app waits half a second for such a file. `None`: the computer was so busy that the holder itself was late, so
+/// what `act` gave says nothing about that wait, and the caller does it all again.
+#[cfg(windows)]
+pub fn while_held<T>(path: &std::path::Path, share: u32, act: impl FnOnce() -> T) -> Option<T> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+    let held = std::fs::File::options().read(true).share_mode(share).open(path).expect("held");
+    let refused = if share == SHARE_NOTHING { std::fs::File::open(path).is_err() } else { std::fs::remove_file(path).is_err() };
+    assert!(refused, "the file is not held");
+    let since = Instant::now();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        drop(held);
+        since.elapsed()
+    });
+    let given = act();
+    let on_time = holder.join().expect("the holder") < Duration::from_millis(300);
+    on_time.then_some(given)
+}
+
 fn is_anothers(name: &str) -> bool {
     name.strip_suffix(".tmp").is_some_and(|name| name.contains(char::is_uppercase) && !name.contains(char::is_lowercase))
 }

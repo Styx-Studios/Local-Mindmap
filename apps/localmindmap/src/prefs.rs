@@ -9,10 +9,11 @@
 //! in its own window, and keeps the rest as it is there.
 
 use std::fs::{self, File, TryLockError};
-use std::io::{Error, ErrorKind, Result};
+use std::io::{Error, ErrorKind, Read as _, Result, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use localmindmap_io::held;
 use serde_json::{Map, Value};
 
 use crate::i18n;
@@ -84,12 +85,22 @@ enum OnDisk {
     Unreadable,
 }
 
-fn read(path: &Path) -> Result<OnDisk> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+/// Whether to wait for another window that is saving, or for another program that holds the file for a moment.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    Patiently,
+    /// One try of each step.
+    No,
+}
+
+fn read(path: &Path, wait: Wait) -> Result<OnDisk> {
+    let file = if wait == Wait::Patiently { held::open(path) } else { File::open(path) };
+    let mut bytes = Vec::new();
+    match file.and_then(|mut file| file.read_to_end(&mut bytes)) {
+        Ok(_) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(OnDisk::Nothing),
         Err(e) => return Err(e),
-    };
+    }
     let settings = serde_json::from_slice::<Map<String, Value>>(&bytes);
     Ok(settings.map_or(OnDisk::Unreadable, |settings| OnDisk::Settings(Prefs::from_fields(&settings), settings)))
 }
@@ -107,7 +118,7 @@ pub struct Store {
 impl Store {
     /// Reads `file`. Without one (no folder for settings) the defaults hold, and a save is an error.
     pub fn open(file: Option<PathBuf>) -> Self {
-        let saved = match file.as_deref().map(|file| (file, read(file))) {
+        let saved = match file.as_deref().map(|file| (file, read(file, Wait::Patiently))) {
             None | Some((_, Ok(OnDisk::Nothing))) => Prefs::default(),
             Some((_, Ok(OnDisk::Settings(prefs, _)))) => prefs,
             Some((file, Ok(OnDisk::Unreadable))) => {
@@ -147,6 +158,15 @@ impl Store {
     /// understood is copied to `prefs.unreadable.json` before it is written over, and one that can't be read is left
     /// alone. After an error everything is still pending: the next save tries it again.
     pub fn save(&mut self, prefs: &Prefs) -> Result<()> {
+        self.write(prefs, Wait::Patiently)
+    }
+
+    /// [`Self::save`] without waiting for anybody, for the end of the Windows session, whose time is short.
+    pub fn save_at_once(&mut self, prefs: &Prefs) -> Result<()> {
+        self.write(prefs, Wait::No)
+    }
+
+    fn write(&mut self, prefs: &Prefs, wait: Wait) -> Result<()> {
         if !self.is_pending(prefs) {
             return Ok(());
         }
@@ -154,8 +174,8 @@ impl Store {
         if let Some(dir) = file.parent() {
             fs::create_dir_all(dir)?;
         }
-        let _saving = lock(file)?;
-        let on_disk = match read(file)? {
+        let _saving = lock(file, wait)?;
+        let on_disk = match read(file, wait)? {
             OnDisk::Settings(_, settings) => Some(settings),
             OnDisk::Nothing => None,
             OnDisk::Unreadable => {
@@ -171,22 +191,44 @@ impl Store {
             }
         }
         let text = serde_json::to_string_pretty(&settings)?;
-        localmindmap_io::save_text(&text, file).map_err(|e| Error::other(e.to_string()))?;
+        replace(file, &text, wait)?;
         self.saved = prefs.clone();
         Ok(())
     }
 }
 
+/// Writes `text` over `file` through a file beside it, which is on the disk before it takes the place: a power cut leaves
+/// the old settings or the new ones, never an empty file.
+fn replace(file: &Path, text: &str, wait: Wait) -> Result<()> {
+    let temp = file.with_extension(format!("json.{}.tmp", std::process::id()));
+    let written = (|| {
+        let mut new = File::create(&temp)?;
+        new.write_all(text.as_bytes())?;
+        new.sync_all()?;
+        drop(new);
+        if wait == Wait::Patiently { held::rename(&temp, file) } else { fs::rename(&temp, file) }
+    })();
+    if written.is_err()
+        && let Err(e) = fs::remove_file(&temp)
+        && e.kind() != ErrorKind::NotFound
+    {
+        log::warn!("prefs: {} was left behind: {e}", temp.display());
+    }
+    written
+}
+
 /// One window at a time between reading the file and writing it. The system lets go of the lock with its holder, also
 /// after a crash. `None` where the folder's file system has no locks: better to save without one.
-fn lock(file: &Path) -> Result<Option<File>> {
+fn lock(file: &Path, wait: Wait) -> Result<Option<File>> {
     let lock = File::options().create(true).write(true).truncate(false).open(file.with_extension("lock"))?;
     let started = Instant::now();
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(Some(lock)),
             Err(TryLockError::Error(_)) => return Ok(None),
-            Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => std::thread::sleep(Duration::from_millis(10)),
+            Err(TryLockError::WouldBlock) if wait == Wait::Patiently && started.elapsed() < LOCK_WAIT => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
             Err(TryLockError::WouldBlock) => return Err(Error::new(ErrorKind::TimedOut, BUSY)),
         }
     }
@@ -260,6 +302,17 @@ mod tests {
         let path = path().expect("the folder of the test");
         assert!(path.ends_with(Path::new(APP.name).join(FILE)), "{}", path.display());
         assert_eq!(file(), Some(path));
+    }
+
+    /// Another program that holds the file when the app opens (an antivirus, a sync client) does not make it open in
+    /// another language.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_is_read_all_the_same() {
+        let path = scratch("held");
+        Store::open(Some(path.clone())).save(&prefs("es", "dark")).expect("a file");
+        let read = (0..20).find_map(|_| crate::scratch::while_held(&path, crate::scratch::SHARE_NOTHING, || load(&path)));
+        assert_eq!(read, Some(prefs("es", "dark")));
     }
 
     /// Two windows over the same file: each saves its own choice and keeps the other's.
