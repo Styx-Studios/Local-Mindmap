@@ -170,7 +170,11 @@ mod tests {
         assert!(!pickers.begin(&ctx, |_, _| Err(std::io::Error::other("no thread"))));
         assert!(!pickers.open() && !pickers.busy(), "a picker that never started still counts as open");
         let mut worker = None;
-        assert!(pickers.begin(&ctx, |showing, _| Ok(worker = Some(showing))), "the next picker cannot start");
+        let started = pickers.begin(&ctx, |showing, _| {
+            worker = Some(showing);
+            Ok(())
+        });
+        assert!(started, "the next picker cannot start");
         assert!(pickers.open());
         drop(worker);
         assert!(!pickers.open());
